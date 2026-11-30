@@ -306,11 +306,11 @@ jobs:
       - name: Garantir que o MicroK8s está operacional
         run: |
           set -euo pipefail
-          if ! microk8s status --wait-ready --timeout 5 >/dev/null 2>&1; then
-            echo "MicroK8s não está a responder — a reativar o snap..."
-            sudo snap start microk8s || true
-            sleep 5
-            microk8s start
+          # "microk8s status" devolve sucesso mesmo parado: pergunta-se à API
+          if ! timeout 10 microk8s kubectl get --raw /readyz >/dev/null 2>&1; then
+            echo "MicroK8s não está a responder: sudo -n snap start microk8s (só o root pode arrancar o serviço)"
+            sudo -n snap start microk8s || true
+            sudo -n /snap/bin/microk8s start
           fi
           microk8s status --wait-ready --timeout 120
 
@@ -422,7 +422,7 @@ jobs:
           PRD_HOST: ${{ vars.PRD_HOST || 'projeto-final.test' }}
         run: |
           set -euo pipefail
-          microk8s enable ingress
+          KUBECTL="microk8s kubectl" bash scripts/microk8s.sh ingress
           kubectl create namespace production --dry-run=client -o yaml | kubectl apply -f -
           if kubectl get secret projeto-final-tls -n production >/dev/null 2>&1; then
             echo "Certificado TLS de PRD já existe."

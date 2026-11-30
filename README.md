@@ -153,7 +153,7 @@ Os comandos `microk8s enable`, `microk8s disable` e `microk8s ctr` chamam `sudo`
 
 | Quando | Comando | Porquê |
 |---|---|---|
-| Só se o MicroK8s estiver parado | `sudo microk8s start` | É um serviço do sistema (systemd): só o root o pode arrancar |
+| Só se o MicroK8s estiver parado (ou a correr sem responder) | `sudo microk8s start` (ou `sudo snap restart microk8s`) | É um serviço do sistema (systemd): só o root o pode arrancar |
 | Primeiro `make run-prd`, e `make clean-prd` / `make clean` | Escrever ou apagar a linha `projeto-final.test` no `/etc/hosts` | Não há DNS público para este nome, e só o root pode alterar o ficheiro. Se a palavra-passe não for dada, o comando continua e avisa |
 
 Em sistemas sem MicroK8s (macOS ou Windows), a solução executa igualmente num cluster [kind](https://kind.sigs.k8s.io/), criado com `kind create cluster --name dev`. O `Makefile` deteta automaticamente o cluster disponível e os comandos são os mesmos; a única diferença reside no acesso a PRD (secção 4.3).

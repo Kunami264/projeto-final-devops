@@ -20,7 +20,8 @@ ADDONS=$COMMON/addons/core/addons
 KUBELET_ARGS=$DATA/args/kubelet
 SYS=kube-system
 
-k() { $KUBECTL "$@"; }
+# Com limite: com o MicroK8s meio arrancado, o kubectl pode ficar pendurado para sempre
+k() { timeout "${K_TIMEOUT:-150}" $KUBECTL "$@"; }
 ctr() {
     "$SNAP/bin/ctr" --address "$COMMON/run/containerd.sock" --namespace k8s.io "$@"
 }
@@ -52,7 +53,26 @@ diagnose() {
 # ── Arranque ─────────────────────────────────────────────────────────
 running() {
     # Não se usa o código de saída de "microk8s status": é 0 mesmo com o MicroK8s parado
-    k get --raw=/readyz --request-timeout=5s >/dev/null 2>&1
+    K_TIMEOUT=8 k get --raw=/readyz --request-timeout=5s >/dev/null 2>&1
+}
+
+ask_root() { # <comando microk8s> <título>: mostra o comando e o motivo antes de o sudo pedir a password
+    echo "===== [K8S] $2 ====="
+    echo "  Comando:  sudo $1"
+    echo "  Porquê:   o MicroK8s é um serviço do sistema (systemd) e o Ubuntu só deixa o root arrancá-lo."
+    echo "  É o único passo da preparação do cluster que usa sudo, e só quando o MicroK8s não está a correr."
+    if ! sudo -n true 2>/dev/null && [ ! -t 0 ]; then die "Não há terminal para pedir a password"; fi
+    sudo $1 || die "Falhou: sudo $1"
+}
+
+wait_running() { # <limite em s>: 1 se não responder a tempo, com progresso
+    local start=$SECONDS t
+    until running; do
+        t=$((SECONDS - start))
+        [ "$t" -lt "$1" ] || return 1
+        echo "    a aguardar: MicroK8s a responder ($t s de no máximo $1 s)"
+        sleep 5
+    done
 }
 
 up() {
@@ -60,15 +80,13 @@ up() {
     [ -r $DATA/args/kubelet ] || die "O utilizador $(id -un) não está no grupo microk8s (README, secção 3.3). Depois de o adicionar, iniciar nova sessão."
     if running; then return; fi
     if [ -e $DATA/var/lock/stopped.lock ] || ! pgrep -x kubelite >/dev/null; then
-        echo "===== [K8S] O MicroK8s está parado ====="
-        echo "  Comando:  sudo microk8s start"
-        echo "  Porquê:   o MicroK8s é um serviço do sistema (systemd) e o Ubuntu só deixa o root arrancá-lo."
-        echo "  É o único passo da preparação do cluster que usa sudo, e só quando o MicroK8s está parado."
-        if ! sudo -n true 2>/dev/null && [ ! -t 0 ]; then die "Sem terminal para pedir a password. Correr: sudo microk8s start"; fi
-        sudo microk8s start || die "Não foi possível arrancar o MicroK8s"
+        ask_root "microk8s start" "O MicroK8s está parado"
+    elif ! wait_running 90; then
+        # Processos a correr mas sem resposta (por exemplo, só parte dos serviços arrancou): reinicia-se tudo
+        ask_root "snap restart microk8s" "O MicroK8s está a correr mas não responde"
     fi
-    wait_for "MicroK8s a responder" 300 running
-    k wait nodes --all --for=condition=Ready --timeout=5s >/dev/null 2>&1 || true
+    wait_running 300 || { diagnose; die "O MicroK8s não respondeu em 300 s"; }
+    echo "  ✓ MicroK8s a responder"
 }
 
 # ── Addons (manifestos do MicroK8s, sem "microk8s enable") ───────────
@@ -101,7 +119,7 @@ manifest() {
     esac
 }
 
-available() { k wait "deployment/$1" -n $SYS --for=condition=Available --timeout=1s; }
+available() { k rollout status "deployment/$1" -n $SYS --timeout=2s; }
 ds_ready() {
     k rollout status "daemonset/$1" -n "$2" --timeout=2s &&
         [ "$(k get "daemonset/$1" -n "$2" -o jsonpath='{.status.numberReady}')" -ge 1 ]
@@ -128,6 +146,30 @@ network() {
     wait_for "rede do cluster (Calico)" 600 ds_ready calico-node $SYS
 }
 
+node_reported() { # o kubelet já comunicou depois de <época>?
+    local beat
+    beat=$(k get nodes -o jsonpath='{.items[0].status.conditions[?(@.type=="Ready")].lastHeartbeatTime}')
+    [ "$(date -d "$beat" +%s)" -gt "$1" ]
+}
+
+# Logo depois de um arranque, o cluster ainda mostra o estado ANTIGO dos pods ("Ready"), mesmo que a rede e
+# o DNS não funcionem. Reiniciam-se os componentes do sistema para que as esperas seguintes sejam fiáveis.
+refresh_after_start() {
+    local up_for started d
+    up_for=$(ps -o etimes= -p "$(pgrep -xo kubelite)" | tr -d ' ')
+    [ "$up_for" -lt 180 ] || return 0
+    started=$(($(date +%s) - up_for))
+    echo "  o MicroK8s acabou de arrancar: a confirmar a rede e o DNS de raiz"
+    wait_for "nó a comunicar" 420 node_reported "$started"
+    k rollout restart daemonset/calico-node -n $SYS >/dev/null 2>&1 || true
+    sleep 2
+    ! k get daemonset/calico-node -n $SYS >/dev/null 2>&1 || wait_for "rede renovada" 300 ds_ready calico-node $SYS
+    for d in coredns hostpath-provisioner metrics-server; do
+        k rollout restart "deployment/$d" -n $SYS >/dev/null 2>&1 || true
+    done
+    k rollout restart daemonset/nginx-ingress-microk8s-controller -n ingress >/dev/null 2>&1 || true
+}
+
 apply_addon() { # <nome> <manifesto> <deployment>
     if ! k get "deployment/$3" -n $SYS >/dev/null 2>&1; then
         echo "  $1: a instalar (kubectl apply, sem sudo)"
@@ -137,6 +179,7 @@ apply_addon() { # <nome> <manifesto> <deployment>
 
 addons() {
     echo "  (só kubectl, sem sudo; 1-3 min na primeira vez ou depois de make clean, segundos nas seguintes)"
+    refresh_after_start
     network
     apply_addon "DNS (CoreDNS)" dns coredns
     apply_addon "armazenamento (hostpath)" storage hostpath-provisioner
@@ -182,6 +225,7 @@ remove_addons() {
 }
 
 wipe() {
+    echo "  comando: $KUBECTL delete all --all --all-namespaces"
     k delete all --all --all-namespaces --timeout=120s || true
     # Sem a rede, um pod pode ficar preso em Terminating: força-se a saída
     k delete pods --all --all-namespaces --force --grace-period=0 2>/dev/null || true
@@ -190,6 +234,7 @@ wipe() {
 prune() {
     # Os contentores acabados de apagar demoram uns segundos a largar as imagens: repete até não sobrar nada
     local i
+    echo "  comando: ctr images prune --all (até 1 min)"
     for i in 1 2 3 4 5 6; do
         ctr images prune --all 2>&1 | sed -n 's/.*deleted image: \([a-z.]*\/[^ "\\@]*\).*/  removida \1/p' | sort -u
         [ -n "$(ctr images ls -q | grep -v '/pause' || true)" ] || return 0

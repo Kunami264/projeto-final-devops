@@ -55,7 +55,7 @@ PRD_PORT        ?= 443
 PRD_PORT_SUFFIX :=
 CLUSTER_HINT    := Ver o estado com: microk8s status --wait-ready
 # Nenhum destes passos usa sudo: ver scripts/microk8s.sh ("microk8s enable/disable/ctr" pedem sudo por dentro)
-MK8S             := KUBECTL="$(KUBECTL)" DOCKER="$(DOCKER)" ./scripts/microk8s.sh
+MK8S             := KUBECTL="$(KUBECTL)" DOCKER="$(DOCKER)" bash scripts/microk8s.sh
 cluster_up       = $(MK8S) up;
 cluster_images   = $(MK8S) images
 docker_containers = $(DOCKER) ps -qa
@@ -149,6 +149,8 @@ wait_ports = for p in $(1); do \
 		for i in $$(seq 1 60); do (exec 3<>/dev/tcp/127.0.0.1/$$p) 2>/dev/null && break; \
 			[ $$i -eq 60 ] && { echo "✗ O port-forward da porta $$p não ficou ativo em 60 s"; exit 1; }; sleep 1; done; \
 	done
+# Comandos demorados: $(call progress,namespace,limite) comando  (mostra o comando, o tempo e os pods em falta)
+progress = KUBECTL="$(KUBECTL)" bash scripts/progress.sh $(1) $(2)
 helm_unstick = if $(HELM) status $(RELEASE) -n $(1) >/dev/null 2>&1 && ! $(HELM) history $(RELEASE) -n $(1) 2>/dev/null | grep -qw deployed; then echo "Release presa de uma tentativa anterior: a remover antes de instalar."; $(HELM) uninstall $(RELEASE) -n $(1) --wait; fi
 define docker_prune
 	-$(DOCKER) system prune -af --volumes
@@ -205,13 +207,13 @@ set_dns = ip=$$($(dns_fallback)); dns=(); if [ -n "$$ip" ]; then echo "  (o kube
 ns_gone = for ns in $(1); do \
 		[ "$$($(KUBECTL) get namespace $$ns -o jsonpath='{.status.phase}' 2>/dev/null)" = Terminating ] || continue; \
 		echo "  a aguardar que o namespace $$ns acabe de ser apagado (até 2 min)"; \
-		$(KUBECTL) wait --for=delete namespace/$$ns --timeout=120s >/dev/null 2>&1 && continue; \
+		$(call progress,$$ns,120s) $(KUBECTL) wait --for=delete namespace/$$ns --timeout=120s 2>/dev/null && continue; \
 		echo "  ! $$ns continua em Terminating: a forçar a remoção dos pods e dos volumes"; \
 		$(KUBECTL) delete pods --all -n $$ns --force --grace-period=0 >/dev/null 2>&1 || true; \
 		for pvc in $$($(KUBECTL) get pvc -n $$ns -o name 2>/dev/null); do \
 			$(KUBECTL) patch $$pvc -n $$ns --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true; \
 		done; \
-		$(KUBECTL) wait --for=delete namespace/$$ns --timeout=120s >/dev/null 2>&1 || { \
+		$(call progress,$$ns,120s) $(KUBECTL) wait --for=delete namespace/$$ns --timeout=120s 2>/dev/null || { \
 			echo "✗ O namespace $$ns não termina. Ver o que o prende: $(KUBECTL) get all,pvc -n $$ns"; exit 1; }; \
 	done
 
@@ -567,12 +569,11 @@ run-stg: require-stg run-infra ## [STG] Carrega as imagens no cluster e faz o de
 	@echo "===== [STG] Deploy via Helm ====="
 	@$(call ns_gone,$(NAMESPACE_STG))
 	@$(call helm_unstick,$(NAMESPACE_STG))
-	@echo "  (até $(HELM_TIMEOUT); normalmente 1-2 min)"
-	@$(set_dns); set -x; $(HELM) upgrade --install $(RELEASE) ./helm "$${dns[@]}" \
+	@$(set_dns); $(call progress,$(NAMESPACE_STG),$(HELM_TIMEOUT)) $(HELM) upgrade --install $(RELEASE) ./helm "$${dns[@]}" \
 		-n $(NAMESPACE_STG) --create-namespace \
 		-f ./helm/values-staging.yaml \
 		--set image.tag=$(STG_TAG) \
-		--wait --timeout $(HELM_TIMEOUT) || { { set +x; } 2>/dev/null; $(call helm_diag,$(NAMESPACE_STG)); exit 1; }
+		--wait --timeout $(HELM_TIMEOUT) || { $(call helm_diag,$(NAMESPACE_STG)); exit 1; }
 	$(KUBECTL) get pods,svc -n $(NAMESPACE_STG)
 	@$(MAKE) --no-print-directory info-stg
 
@@ -637,12 +638,12 @@ forward-stg: ## [STG] Port-forward do site e das APIs de Staging (uso manual)
 
 stop-stg: ## [STG] Remove a release de Staging (mantém namespace, imagens e infraestrutura)
 	@$(MAKE) --no-print-directory kubeconfig
-	-$(HELM) uninstall $(RELEASE) -n $(NAMESPACE_STG) --wait
+	@if $(HELM) status $(RELEASE) -n $(NAMESPACE_STG) >/dev/null 2>&1; then $(call progress,$(NAMESPACE_STG),5m) $(HELM) uninstall $(RELEASE) -n $(NAMESPACE_STG) --wait || true; else echo "  a aplicação não está instalada em $(NAMESPACE_STG)"; fi
 
 clean-stg: ## [STG] Limpeza completa de STG (lógica das aulas): release, namespace, PVs órfãos, imagens e cache Docker
 	@echo "===== [CLEAN STG] Parar e remover a aplicação (Helm) ====="
 	@$(MAKE) --no-print-directory kubeconfig
-	-$(HELM) uninstall $(RELEASE) -n $(NAMESPACE_STG) --wait
+	@if $(HELM) status $(RELEASE) -n $(NAMESPACE_STG) >/dev/null 2>&1; then $(call progress,$(NAMESPACE_STG),5m) $(HELM) uninstall $(RELEASE) -n $(NAMESPACE_STG) --wait || true; else echo "  a aplicação não está instalada em $(NAMESPACE_STG)"; fi
 	@echo "===== [CLEAN STG] Namespace $(NAMESPACE_STG): pods, services, volumes (PVC), secrets, network policies ====="
 	-@$(call ns_delete,$(NAMESPACE_STG))
 	@echo "===== [CLEAN STG] Volumes persistentes órfãos ====="
@@ -721,15 +722,14 @@ run-prd: require-prd cluster-addons ## [PRD] Sobe Produção (requer as imagens:
 	@$(call load_images,$(foreach s,$(SERVICES),$(IMAGE_REPO)/$(s):$(PRD_TAG)))
 	@echo "===== [PRD] Start via Helm ====="
 	@$(call helm_unstick,$(NAMESPACE_PRD))
-	@echo "  (até $(HELM_TIMEOUT); normalmente 1-2 min)"
-	@$(set_dns); set -x; $(HELM) upgrade --install $(RELEASE) ./helm "$${dns[@]}" \
+	@$(set_dns); $(call progress,$(NAMESPACE_PRD),$(HELM_TIMEOUT)) $(HELM) upgrade --install $(RELEASE) ./helm "$${dns[@]}" \
 		-n $(NAMESPACE_PRD) --create-namespace \
 		-f ./helm/values-production.yaml \
 		--set image.tag=$(PRD_TAG) \
 		--set ingress.host=$(PRD_HOST) \
 		--set ingress.className=$(INGRESS_CLASS) \
 		--set ingress.controllerNamespace=$(INGRESS_NS) \
-		--wait --timeout $(HELM_TIMEOUT) || { { set +x; } 2>/dev/null; $(call helm_diag,$(NAMESPACE_PRD)); exit 1; }
+		--wait --timeout $(HELM_TIMEOUT) || { $(call helm_diag,$(NAMESPACE_PRD)); exit 1; }
 ifeq ($(CLUSTER),kind)
 	@echo "  (kind: o Ingress só fica acessível com make forward-prd; verificação por HTTPS saltada)"
 else
@@ -738,10 +738,11 @@ else
 	@for i in $$(seq 1 60); do \
 		ok=1; codes=""; \
 		for p in /users /orders; do \
-			code=$$(curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve $(PRD_HOST):443:127.0.0.1 https://$(PRD_HOST)$$p); \
+			code=$$(curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve $(PRD_HOST):443:127.0.0.1 https://$(PRD_HOST)$$p || true); \
 			codes="$$codes $$p->$$code"; \
 			case "$$code" in 401|200) ;; *) ok=0 ;; esac; \
 		done; \
+		[ $$((i % 5)) -ne 0 ] || echo "    a aguardar o Ingress (tentativa $$i de 60:$$codes)"; \
 		if [ $$ok = 1 ]; then echo "  ✓ Ingress a responder ($$codes )"; exit 0; fi; \
 		sleep 2; \
 	done; \
@@ -793,12 +794,12 @@ endif
 
 stop-prd: ## [PRD] Remove a release de Produção (mantém namespace, imagens e infraestrutura)
 	@$(MAKE) --no-print-directory kubeconfig
-	-$(HELM) uninstall $(RELEASE) -n $(NAMESPACE_PRD) --wait
+	@if $(HELM) status $(RELEASE) -n $(NAMESPACE_PRD) >/dev/null 2>&1; then $(call progress,$(NAMESPACE_PRD),5m) $(HELM) uninstall $(RELEASE) -n $(NAMESPACE_PRD) --wait || true; else echo "  a aplicação não está instalada em $(NAMESPACE_PRD)"; fi
 
 clean-prd: ## [PRD] Limpeza completa de PRD (lógica das aulas): release, namespace, PVs órfãos, Ingress, TLS, imagens, /etc/hosts
 	@echo "===== [CLEAN PRD] Parar e remover a aplicação (Helm) ====="
 	@$(MAKE) --no-print-directory kubeconfig
-	-$(HELM) uninstall $(RELEASE) -n $(NAMESPACE_PRD) --wait
+	@if $(HELM) status $(RELEASE) -n $(NAMESPACE_PRD) >/dev/null 2>&1; then $(call progress,$(NAMESPACE_PRD),5m) $(HELM) uninstall $(RELEASE) -n $(NAMESPACE_PRD) --wait || true; else echo "  a aplicação não está instalada em $(NAMESPACE_PRD)"; fi
 	@echo "===== [CLEAN PRD] Namespace $(NAMESPACE_PRD): pods, services, volumes (PVC), secrets, Ingress, HPA ====="
 	-@$(call ns_delete,$(NAMESPACE_PRD))
 	@echo "===== [CLEAN PRD] Volumes persistentes órfãos ====="
@@ -813,10 +814,10 @@ clean-prd: ## [PRD] Limpeza completa de PRD (lógica das aulas): release, namesp
 	rm -rf $(CERT_DIR)
 	@echo "===== [CLEAN PRD] Entrada $(PRD_HOST) no /etc/hosts e port-forwards ====="
 	-@if grep -qE '[[:space:]]$(PRD_HOST)([[:space:]]|$$)' /etc/hosts; then \
-		echo "  Comando:  sudo sed (apaga a linha $(PRD_HOST) do /etc/hosts)"; \
-		echo "  Porquê:   o make run-prd acrescentou-a, e só o root pode escrever no /etc/hosts"; \
+		echo "  Comando:  sudo sed -i '/ $(PRD_HOST)$$/d' /etc/hosts"; \
+		echo "  Porquê:   o make run-prd acrescentou essa linha, e só o root pode escrever no /etc/hosts"; \
 		if [ -t 0 ] || sudo -n true 2>/dev/null; then \
-			sudo sh -c "sed -i.bak -E '/[[:space:]]$(PRD_HOST)([[:space:]]|\$$)/d' /etc/hosts && rm -f /etc/hosts.bak" && echo "  removida" || echo "  ! não removida: a linha continua no /etc/hosts (inofensiva)"; \
+			sudo sed -i '/ $(PRD_HOST)$$/d' /etc/hosts && echo "  removida" || echo "  ! não removida: a linha continua no /etc/hosts (inofensiva)"; \
 		else echo "  ! sem terminal para pedir a password: a linha continua no /etc/hosts (inofensiva)"; fi; \
 	else echo "  não existe"; fi
 	@$(call kill_ports,$(PRD_PORT))
