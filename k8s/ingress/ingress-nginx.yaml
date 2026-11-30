@@ -1,7 +1,7 @@
 # Ingress NGINX de PRD, igual em todas as versões do MicroK8s.
 # O addon "ingress" não serve: a partir da versão 1.36 passou a ser o Traefik, e muda entre versões. Este
 # manifesto é o do addon do MicroK8s 1.33 (Apache 2.0), com a versão fixa e uma IngressClass própria, para não
-# interferir com outro Ingress controller que o cliente tenha.
+# interferir com outro Ingress controller que o cliente tenha. Na máquina só abre as portas 80 e 443.
 apiVersion: networking.k8s.io/v1
 kind: IngressClass
 metadata:
@@ -241,7 +241,6 @@ spec:
           hostPort: 443
         - name: health
           containerPort: 10254
-          hostPort: 10254
         args:
         - /nginx-ingress-controller
         - --configmap=$(POD_NAMESPACE)/nginx-load-balancer-microk8s-conf
