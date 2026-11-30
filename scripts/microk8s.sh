@@ -3,9 +3,10 @@
 #
 #   - os addons são os manifestos que vêm com o MicroK8s, aplicados com kubectl;
 #   - as imagens são carregadas pelo socket do containerd, que o grupo microk8s pode usar.
-# O projeto não arranca nem para o MicroK8s: é um serviço do sistema e arranca com a máquina.
+# Ligar e parar o MicroK8s é pedido ao serviço instalado uma única vez na preparação da máquina
+# (instalar-servico-microk8s.sh), através de um socket que só o grupo do MicroK8s pode usar.
 #
-# Uso: microk8s.sh up | addons | ingress | remove-addons | wipe | load IMAGEM... | images | rmi IMAGEM
+# Uso: microk8s.sh up | stop | service-ok | addons | ingress | remove-addons | wipe | load IMAGEM... | images | rmi IMAGEM
 #      | prune | dns-fallback
 set -euo pipefail
 
@@ -49,9 +50,23 @@ diagnose() {
 }
 
 # ── Arranque ─────────────────────────────────────────────────────────
+unit_up() { systemctl is-active --quiet "snap.microk8s.daemon-$1"; }
+services_up() { unit_up containerd && unit_up kubelite && { unit_up k8s-dqlite || unit_up etcd; }; }
+
+lease_age() { # segundos desde o último sinal de vida do nó (o kubelet renova-o a cada 10 s)
+    local t
+    t=$(K_TIMEOUT=10 k get leases -n kube-node-lease --request-timeout=8s \
+        -o jsonpath='{.items[0].spec.renewTime}' 2>/dev/null) && [ -n "$t" ] || return 1
+    echo $(($(date +%s) - $(date -d "$t" +%s)))
+}
+
 running() {
-    # Não se usa o código de saída de "microk8s status": é 0 mesmo com o MicroK8s parado
-    K_TIMEOUT=8 k get --raw=/readyz --request-timeout=5s >/dev/null 2>&1
+    # A API pode responder de cache com a base de dados parada, e "microk8s status" devolve sucesso mesmo
+    # parado: confirmam-se os serviços do sistema e o sinal de vida do nó
+    local age
+    [ ! -e $DATA/var/lock/stopped.lock ] && services_up || return 1
+    K_TIMEOUT=8 k get --raw=/readyz --request-timeout=5s >/dev/null 2>&1 || return 1
+    age=$(lease_age) && [ "$age" -lt 60 ]
 }
 
 wait_running() { # <limite em s>: 1 se não responder a tempo, com progresso
@@ -64,17 +79,69 @@ wait_running() { # <limite em s>: 1 se não responder a tempo, com progresso
     done
 }
 
+SERVICE_SOCKET=/run/projeto-final-microk8s.sock
+
+service_ok() { [ -w $SERVICE_SOCKET ] && systemctl is-active --quiet projeto-final-microk8s.socket; }
+
+service() { # start | stop: pede ao serviço e mostra o progresso
+    local tmp pid start=$SECONDS
+    tmp=$(mktemp)
+    python3 - "$SERVICE_SOCKET" "$1" >"$tmp" 2>&1 <<'PY' &
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(420)
+s.connect(sys.argv[1])
+s.sendall((sys.argv[2] + "\n").encode())
+print(s.makefile().read().strip() or "erro: sem resposta do serviço")
+PY
+    pid=$!
+    while kill -0 $pid 2>/dev/null; do
+        sleep 1
+        t=$((SECONDS - start))
+        [ $((t % 10)) -ne 0 ] || [ $t = 0 ] || echo "    a aguardar o MicroK8s ($t s de no máximo 420 s)"
+    done
+    wait $pid || true
+    if [ "$(cat "$tmp")" = ok ]; then rm -f "$tmp"; return 0; fi
+    echo "✗ O serviço respondeu: $(tail -1 "$tmp")" >&2
+    rm -f "$tmp"
+    return 1
+}
+
+need_service() {
+    service_ok && return
+    echo "✗ $1, e falta o passo de preparação da máquina que permite ao make ligá-lo e pará-lo."
+    echo "  Faz-se uma única vez, pelo administrador, na pasta do projeto: scripts/instalar-servico-microk8s.sh"
+    die "Instruções no README, secção 3.5. Depois, repetir o comando make."
+}
+
 up() {
     [ -d $SNAP ] || die "O MicroK8s não está instalado (README, secção 3.4)"
     [ -r $DATA/args/kubelet ] || die "O utilizador $(id -un) não está no grupo microk8s (README, secção 3.3). Depois de o adicionar, iniciar nova sessão."
     if running; then return; fi
-    if [ -e $DATA/var/lock/stopped.lock ]; then
-        echo "✗ O MicroK8s está parado: foi desligado com \"microk8s stop\"."
-        echo "  O projeto não o desliga nem o liga, porque isso exige permissões de administrador."
-        die "Quem administra a máquina tem de o voltar a ligar (README, secção 3.5). Depois, repetir o comando make."
+    # Com os processos a correr pode estar só a acabar de arrancar: espera-se antes de o reiniciar
+    if [ ! -e $DATA/var/lock/stopped.lock ] && pgrep -x kubelite >/dev/null; then
+        if services_up && wait_running 90; then echo "  ✓ MicroK8s a responder"; return; fi
+        need_service "O MicroK8s está a correr mas não responde"
+        echo "===== [K8S] O MicroK8s não responde: a reiniciar ====="
+        service stop || die "Não foi possível parar o MicroK8s"
+    else
+        need_service "O MicroK8s está parado"
+        echo "===== [K8S] MicroK8s parado: a ligar (1-2 min) ====="
     fi
-    wait_running 300 || { diagnose; die "O MicroK8s não respondeu em 300 s (README, secção 3.5)"; }
+    service start || die "Não foi possível ligar o MicroK8s (journalctl -u 'projeto-final-microk8s@*')"
+    wait_running 300 || { diagnose; die "O MicroK8s não respondeu em 300 s"; }
     echo "  ✓ MicroK8s a responder"
+}
+
+stop_cluster() {
+    if [ -e $DATA/var/lock/stopped.lock ] || { ! running && ! pgrep -x kubelite >/dev/null; }; then
+        echo "  o MicroK8s já está parado"
+        return
+    fi
+    need_service "O MicroK8s está a correr"
+    echo "===== [K8S] A parar o MicroK8s (até 1 min; os dados mantêm-se) ====="
+    service stop || die "Não foi possível parar o MicroK8s"
+    echo "  ✓ MicroK8s parado. Volta a ligar-se com make run-stg / run-prd, ou quando a máquina reiniciar"
 }
 
 # ── Addons (manifestos do MicroK8s, sem "microk8s enable") ───────────
@@ -89,7 +156,16 @@ nameservers() {
 }
 
 manifest() {
-    local tag image arch
+    local out
+    out=$(render "$1") || return 1
+    if grep -qE '\$[A-Z_]{3,}' <<<"$out"; then
+        die "O manifesto '$1' desta versão do MicroK8s tem variáveis desconhecidas: $(grep -oE '\$[A-Z_]{3,}' <<<"$out" | sort -u | tr '\n' ' ')"
+    fi
+    echo "$out"
+}
+
+render() {
+    local arch
     case $1 in
         dns) sed -e 's|\$ALLOWESCALATION|false|g' -e "s|\\\$NAMESERVERS|$(nameservers)|g" \
             -e 's|\$DNSIP|10.152.183.10|g' -e 's|\$CLUSTERDOMAIN|cluster.local|g' $ADDONS/dns/coredns.yaml ;;
@@ -98,12 +174,7 @@ manifest() {
         metrics)
             case $(uname -m) in aarch64 | arm64) arch=arm64 ;; *) arch=amd64 ;; esac
             sed -e "s|\\\$ARCH|$arch|g" $ADDONS/metrics-server/metrics-server.yaml ;;
-        ingress)
-            tag=$(sed -n 's/^TAG="\(.*\)"/\1/p' $ADDONS/ingress/enable | head -1)
-            image=$(sed -n 's/^IMAGE="\(.*\)"/\1/p' $ADDONS/ingress/enable | head -1)
-            [ -n "$tag" ] && [ -n "$image" ] || die "Versão do Ingress não encontrada em $ADDONS/ingress/enable"
-            sed -e "s|\\\$TAG|$tag|g" -e "s|\\\$IMAGE|$image|g" -e "s|\\\$DEFAULT_CERT|- ' '|g" \
-                -e 's|\$EXTRA_ARGS|- --publish-status-address=127.0.0.1|g' $ADDONS/ingress/ingress.yaml ;;
+        ingress) cat "$(dirname "$0")/../k8s/ingress/ingress-nginx.yaml" ;;
     esac
 }
 
@@ -134,10 +205,9 @@ network() {
     wait_for "rede do cluster (Calico)" 600 ds_ready calico-node $SYS
 }
 
-node_reported() { # o kubelet já comunicou depois de <época>?
-    local beat
-    beat=$(k get nodes -o jsonpath='{.items[0].status.conditions[?(@.type=="Ready")].lastHeartbeatTime}')
-    [ "$(date -d "$beat" +%s)" -gt "$1" ]
+node_reported() { # o kubelet já deu sinal de vida depois de ter arrancado, há <n> segundos?
+    local age
+    age=$(lease_age) && [ "$age" -lt "$(($(date +%s) - $1))" ]
 }
 
 # Logo depois de um arranque, o cluster ainda mostra o estado ANTIGO dos pods ("Ready"), mesmo que a rede e
@@ -178,6 +248,11 @@ addons() {
 }
 
 ingress() {
+    # Outro Ingress controller (por exemplo o Traefik do addon "ingress") a ocupar as portas 80/443 da máquina
+    local other
+    other=$(k get pods -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{" "}{.spec.containers[*].ports[*].hostPort}{"\n"}{end}' |
+        grep -E ' (80|443)( |$)| .* (80|443)( |$)' | grep -v '^ingress/nginx-ingress-microk8s' | cut -d' ' -f1 | head -1 || true)
+    [ -z "$other" ] || die "As portas 80/443 já estão ocupadas por outro Ingress controller neste cluster ($other). PRD precisa delas livres (README, secção 9)."
     manifest ingress | k apply -f - >/dev/null
     wait_for "Ingress controller" 600 ds_ready nginx-ingress-microk8s-controller ingress
 }
@@ -235,6 +310,8 @@ cmd=${1:-}
 shift || true
 case $cmd in
     up) up ;;
+    stop) stop_cluster ;;
+    service-ok) service_ok ;;
     addons) addons ;;
     ingress) ingress ;;
     remove-addons) remove_addons ;;

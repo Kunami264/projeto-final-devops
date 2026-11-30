@@ -104,7 +104,7 @@ make check
 | Relógio | Sincronizado (NTP) | Uma hora errada invalida os *tokens* do cluster e da aplicação: `sudo timedatectl set-ntp true` |
 | Rede | Acesso à Internet | Descarregamento de imagens (Docker Hub, quay.io) e da base de dados de vulnerabilidades do Trivy |
 
-O projeto é desenvolvido em ARM. O *workflow* `.github/workflows/e2e-x86.yml` confirma que também corre em x86_64: numa máquina Ubuntu 24.04 limpa, com um utilizador **sem `sudo`** (só nos grupos `docker` e `microk8s`), sobe e valida STG, sobe PRD, corre `make clean` e volta a subir PRD.
+O projeto é desenvolvido em ARM e foi testado em Ubuntu 22.04 (MicroK8s 1.30), 24.04 (1.33) e 26.04 (1.36). O *workflow* `.github/workflows/e2e-x86.yml` confirma que também corre em x86_64: numa máquina Ubuntu 24.04 limpa, com um utilizador **sem `sudo`** (só nos grupos `docker` e `microk8s`), sobe e valida STG, para o cluster, sobe PRD, corre `make clean` e volta a subir PRD.
 
 ### 3.2 Programas
 
@@ -128,7 +128,7 @@ O Trivy não precisa de ser instalado: corre num contentor (`aquasec/trivy`). O 
 |---|---|---|
 | Acesso ao Docker | Todos os comandos `make` usam `docker` diretamente | `sudo usermod -aG docker $USER` e iniciar nova sessão (ou `newgrp docker`) |
 | Acesso ao MicroK8s | Todos os comandos `make` de STG e PRD | `sudo usermod -aG microk8s $USER` e iniciar nova sessão (ou `newgrp microk8s`) |
-| Administrador (só para preparar a máquina) | Instalar os programas (3.2 e 3.4) e adicionar o utilizador aos dois grupos, uma única vez. **Nenhum comando do projeto usa `sudo`** (secção 3.5) | — |
+| Administrador (só para preparar a máquina) | Instalar os programas (3.2 e 3.4), adicionar o utilizador aos dois grupos e instalar o serviço que liga e para o MicroK8s (3.5), uma única vez. **Nenhum comando do projeto usa `sudo`** | — |
 | Portas livres | Acesso aos serviços | DEV: 8000–8002, 3000, 9090, 16686, 4317 e 9500 (SonarQube). STG: 8100–8102. Ferramentas do cluster: 3100 e 9190. PRD: 80 e 443 |
 
 `make check` confirma estas permissões antes do primeiro *build*.
@@ -153,7 +153,15 @@ Nenhum comando `make`, *script* ou *workflow* de entrega usa `sudo`. Basta perte
 
 - **Cluster:** o `microk8s enable`, `disable` e `ctr` pedem `sudo` por dentro, por isso não são usados. `scripts/microk8s.sh` aplica com `kubectl` os manifestos que vêm com o MicroK8s e carrega as imagens pelo *socket* do containerd.
 - **Endereço de PRD:** `projeto-final.localhost` aponta sempre para a própria máquina, e de fora usa-se o IP. Não é preciso alterar o `/etc/hosts`.
-- **MicroK8s:** o projeto não o liga nem o desliga. Depois de instalado, arranca com a máquina. Se alguém o tiver desligado com `microk8s stop`, fica desligado mesmo depois de reiniciar, e só o administrador da máquina o pode voltar a ligar (`microk8s start`). Nesse caso o `make` para logo e explica, sem pedir palavras-passe. Para evitar a situação, não usar `microk8s stop`: `make stop-stg stop-infra stop-prd` liberta a memória da aplicação sem desligar o cluster.
+- **Ligar e parar o MicroK8s:** o Ubuntu reserva isto ao administrador. Na preparação da máquina, **uma única vez**, o administrador instala um pequeno serviço do systemd que o faz a pedido do grupo `microk8s`. Na pasta do projeto:
+
+  ```bash
+  sudo bash scripts/instalar-servico-microk8s.sh
+  ```
+
+  A partir daí, `make run-stg`, `make run-prd` e `make clean` ligam o MicroK8s se estiver parado (e reiniciam-no se não responder), e `make stop-cluster` para-o e liberta toda a memória, sem passwords e mantendo os dados. O serviço só aceita os pedidos "ligar" e "parar", só do grupo `microk8s`, e não depende da versão do Ubuntu. Remove-se com a opção `--remover`.
+
+  Sem este passo tudo o resto funciona, desde que o MicroK8s esteja ligado (arranca com a máquina). Se estiver parado, o `make` para logo e indica o que falta.
 
 Em sistemas sem MicroK8s (macOS ou Windows), a solução executa igualmente num cluster [kind](https://kind.sigs.k8s.io/), criado com `kind create cluster --name dev`. O `Makefile` deteta automaticamente o cluster disponível e os comandos são os mesmos; a única diferença reside no acesso a PRD (secção 4.3).
 
@@ -345,12 +353,13 @@ sum(rate(http_requests_total[5m])) by (service)
 | `make clean-dev` | Limpeza Docker completa: `docker compose down -v --rmi all --remove-orphans`, paragem de todos os contentores, `docker system prune -af --volumes`, `volume prune`, `network prune` e `builder prune`; remove ainda o `.venv` e os ficheiros temporários e apresenta `docker system df`. **Elimina os dados** |
 | `make clean-stg` | Remove a aplicação e o *namespace* `staging`, todas as imagens do projeto (no cluster e no Docker). **Elimina os dados** |
 | `make clean-prd` | Remove a aplicação, o *namespace* `production` (com o Secret TLS) e o certificado gerado em `.certs`. **Elimina os dados** |
+| `make stop-cluster` | Para o MicroK8s e liberta toda a memória, mantendo os dados. `make run-stg` / `make run-prd` voltam a ligá-lo (requer a secção 3.5) |
 | `make clean-infra` | Remove a monitorização de STG, o Ingress controller, o RBAC de cluster do Prometheus, as imagens de terceiros carregadas no cluster e remove os componentes que o projeto instalou no cluster (métricas, armazenamento e DNS) |
 | `make sonar-down` | Para o SonarQube, preservando as análises |
 | `make clean-sonar` | Remove o SonarQube: contentor, volumes (análises) e imagem |
 | `make clean` | Executa todas as limpezas anteriores, apaga os recursos que restem em todos os *namespaces* (`kubectl delete all --all --all-namespaces`, incluindo o `kube-system`) e as imagens do cluster sem uso (`ctr images prune --all`), e remove os ficheiros de acesso ao cluster (`kubeconfig-*.yaml`) e os *port-forwards* ativos |
 
-Após `make clean` não subsiste qualquer recurso do projeto no cluster nem na máquina; permanece apenas o MicroK8s instalado. O `delete all` apaga também a rede do cluster (Calico), que vem com o MicroK8s e que este não volta a criar sozinho. O `make run-stg` ou `make run-prd` seguinte deteta que falta e repõe-na a partir do próprio MicroK8s (`microk8s kubectl apply -f /var/snap/microk8s/current/args/cni-network/cni.yaml`), e volta a instalar o DNS, o armazenamento, as métricas e o Ingress. Depois da limpeza, o único recurso que se vê no cluster é o serviço `kubernetes`, que o próprio Kubernetes recria sempre. Se o MicroK8s estiver parado, `make clean` falha logo, sem apagar nada. Em cluster kind (testes locais), o `delete all` salta os *namespaces* do próprio cluster, porque a rede do kind não se repõe sozinha. **Atenção:** `make clean-dev` (incluído em `make clean`) para e remove todos os contentores, imagens e volumes Docker da máquina, e não apenas os deste projeto. Em cluster kind, o nó do cluster é preservado.
+Após `make clean` não subsiste qualquer recurso do projeto no cluster nem na máquina; permanece apenas o MicroK8s instalado. O `delete all` apaga também a rede do cluster (Calico), que vem com o MicroK8s e que este não volta a criar sozinho. O `make run-stg` ou `make run-prd` seguinte deteta que falta e repõe-na a partir do próprio MicroK8s (`microk8s kubectl apply -f /var/snap/microk8s/current/args/cni-network/cni.yaml`), e volta a instalar o DNS, o armazenamento, as métricas e o Ingress. Depois da limpeza, o único recurso que se vê no cluster é o serviço `kubernetes`, que o próprio Kubernetes recria sempre. Se o MicroK8s estiver parado, `make clean` liga-o primeiro; se não o puder ligar, falha logo, sem apagar nada. Em cluster kind (testes locais), o `delete all` salta os *namespaces* do próprio cluster, porque a rede do kind não se repõe sozinha. **Atenção:** `make clean-dev` (incluído em `make clean`) para e remove todos os contentores, imagens e volumes Docker da máquina, e não apenas os deste projeto. Em cluster kind, o nó do cluster é preservado.
 
 **Entrega:** `make zip` gera `ProjetoFinal.zip` a partir do Git (`git archive`), com a pasta `ProjetoFinal/` na raiz e sem ficheiros locais (`.venv`, certificados, relatórios, pastas do computador). Exige que as alterações estejam em *commit*.
 
@@ -360,7 +369,8 @@ Após `make clean` não subsiste qualquer recurso do projeto no cluster nem na m
 
 | Mensagem | Causa | Resolução |
 |---|---|---|
-| `O MicroK8s está parado` ou `Não foi possível obter o kubeconfig do cluster` | O MicroK8s foi desligado com `microk8s stop` ou não está instalado | Ver as secções 3.4 e 3.5 |
+| `O MicroK8s está parado, e falta o passo de preparação` | O serviço da secção 3.5 não está instalado nesta máquina | O administrador instala-o uma única vez; depois o `make` liga o MicroK8s sozinho |
+| `As portas 80/443 já estão ocupadas por outro Ingress controller` | O cluster tem outro Ingress (por exemplo o Traefik do addon `ingress` do MicroK8s 1.36) | PRD traz o seu próprio Ingress e precisa das portas. O administrador desativa o outro: `microk8s disable ingress` |
 | `PRD ainda não pode arrancar` ao executar `make run-prd` | Faltam as imagens de PRD | Executar os comandos indicados, por ordem: `make build-stg`, `make run-stg`, `make test-stg` (ou `make build-prd` / `make pull-prd`) |
 | `kubernetes cluster unreachable` ao utilizar o `helm` diretamente | O Helm não tem indicação do cluster a utilizar | Executar `make kubeconfig` e acrescentar `--kubeconfig kubeconfig-make.yaml` ao comando. Os comandos `make` fazem-no automaticamente |
 | `UPGRADE FAILED: "projeto-final" has no deployed releases` | Uma instalação anterior foi interrompida | Os comandos `make run-stg` e `make run-prd` e o pipeline removem automaticamente a instalação incompleta |
@@ -433,7 +443,7 @@ A análise, a construção e os testes decorrem na infraestrutura do GitHub. Os 
 
 #### Configuração do *runner self-hosted* (uma única vez, por máquina)
 
-O *runner* só precisa dos grupos `docker` e `microk8s`: nenhum passo do pipeline usa `sudo`. O MicroK8s tem de estar a correr (secção 3.5).
+O *runner* só precisa dos grupos `docker` e `microk8s`: nenhum passo do pipeline usa `sudo`. Com o serviço da secção 3.5 instalado, o pipeline liga o MicroK8s se estiver parado.
 
 1. Instalar o *runner* ([instruções do GitHub](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/adding-self-hosted-runners)) com o mesmo utilizador que pertence aos grupos `docker` e `microk8s` (secção 3.3).
 2. Criar no repositório (*Settings → Environments*) os *environments* `dev`, `staging`, `production` (com aprovação manual) e `production-postdeploy`, com estes *secrets*:
@@ -489,7 +499,7 @@ As variáveis do `Makefile` podem ser definidas na linha de comandos, sem altera
 |---|---|---|
 | `PYTHON` | `python3.12`, se existir; caso contrário `python3` | `make build-dev PYTHON=python3.13` |
 | `PRD_HOST` | `projeto-final.localhost` | `make run-prd PRD_HOST=encomendas.empresa.pt` |
-| `INGRESS_CLASS`, `INGRESS_NS` | `public`, `ingress` (MicroK8s) | Para outro *Ingress controller* |
+| `INGRESS_CLASS`, `INGRESS_NS` | `projeto-final`, `ingress` (MicroK8s) | Para outro *Ingress controller* |
 
 ### 10.6 Estrutura do repositório
 

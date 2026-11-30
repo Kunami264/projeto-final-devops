@@ -43,6 +43,7 @@ jobs:
           sudo useradd -m -s /bin/bash -G docker,microk8s prof
           sudo cp -r "$GITHUB_WORKSPACE" /home/prof/ProjetoFinal
           sudo chown -R prof:prof /home/prof/ProjetoFinal
+          sudo bash /home/prof/ProjetoFinal/scripts/instalar-servico-microk8s.sh
 
       - name: run-prd sem requisitos indica o que correr
         run: |
@@ -59,6 +60,8 @@ jobs:
       - name: PRD sozinho (sem STG nem observabilidade)
         run: |
           $PROF stop-stg stop-infra
+          # Para o MicroK8s; o run-prd seguinte tem de o voltar a ligar sozinho
+          $PROF stop-cluster
           $PROF run-prd
           python3 scripts/demo.py --base-url https://projeto-final.localhost --insecure
           sudo microk8s kubectl get pods -A | tee -a "$GITHUB_STEP_SUMMARY"

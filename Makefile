@@ -27,9 +27,11 @@ PRD_PORT        ?= 8443
 PRD_PORT_SUFFIX := :$(PRD_PORT)
 CLUSTER_HINT    := Criar o cluster: kind create cluster --name $(KIND_CLUSTER)
 dns_fallback     = true
-cluster_up       = kind get clusters 2>/dev/null | grep -qx $(KIND_CLUSTER) || { echo "✗ Cluster kind '$(KIND_CLUSTER)' não existe. $(CLUSTER_HINT)"; exit 1; };
+cluster_up       = kind get clusters 2>/dev/null | grep -qx $(KIND_CLUSTER) || { echo "✗ Cluster kind '$(KIND_CLUSTER)' não existe. $(CLUSTER_HINT)"; exit 1; }; \
+                   if [ "$$($(DOCKER) inspect -f '{{.State.Running}}' $(KIND_CLUSTER)-control-plane)" != true ]; then echo "===== [K8S] Cluster kind parado: a ligar ====="; $(DOCKER) start $(KIND_CLUSTER)-control-plane >/dev/null; for i in $$(seq 1 60); do $(KUBECTL) get --raw=/readyz >/dev/null 2>&1 && break; sleep 2; done; fi;
 cluster_images   = $(DOCKER) exec $(KIND_CLUSTER)-control-plane ctr -n k8s.io images ls -q
 docker_containers = $(DOCKER) ps -a --format '{{.ID}} {{.Names}}' | grep -v ' $(KIND_CLUSTER)-control-plane$$' | cut -d' ' -f1
+stop_cluster     = $(DOCKER) stop $(KIND_CLUSTER)-control-plane
 load_images      = kind load docker-image $(1) --name $(KIND_CLUSTER)
 unload_image     = $(DOCKER) exec $(KIND_CLUSTER)-control-plane ctr -n k8s.io images rm $(1)
 prune_images     = $(DOCKER) exec $(KIND_CLUSTER)-control-plane ctr -n k8s.io images prune --all
@@ -49,7 +51,7 @@ disable_addons   = true
 kill_ports       = { for p in $(1); do lsof -ti tcp:$$p | xargs kill; done; } >/dev/null 2>&1 || true
 else
 KUBECTL         ?= $(MICROK8S) kubectl
-INGRESS_CLASS   ?= public
+INGRESS_CLASS   ?= projeto-final
 INGRESS_NS      ?= ingress
 PRD_PORT        ?= 443
 PRD_PORT_SUFFIX :=
@@ -57,6 +59,7 @@ CLUSTER_HINT    := Ver o estado com: microk8s status --wait-ready
 # Tudo com as permissões do grupo microk8s, sem root: ver scripts/microk8s.sh
 MK8S             := KUBECTL="$(KUBECTL)" DOCKER="$(DOCKER)" bash scripts/microk8s.sh
 cluster_up       = $(MK8S) up;
+stop_cluster     = $(MK8S) stop
 cluster_images   = $(MK8S) images
 docker_containers = $(DOCKER) ps -qa
 load_images      = $(MK8S) load $(1)
@@ -227,7 +230,7 @@ ns_delete = $(KUBECTL) delete namespace $(1) --ignore-not-found --wait=false; $(
 	build-stg run-stg test-stg integration-stg prepare-prd demo-stg forward-stg info-stg stop-stg clean-stg \
 	build-prd push-prd run-prd forward-prd status-prd info-prd stop-prd clean-prd \
 	require-stg require-prd pull-prd \
-	kubeconfig cluster-addons run-infra forward-infra stop-infra clean-infra \
+	kubeconfig cluster-addons run-infra forward-infra stop-infra stop-cluster clean-infra \
 	security security-deps security-images sonar sonar-up sonar-down clean-sonar \
 	lint zip clean
 
@@ -268,8 +271,11 @@ check: ## Verifica pré-requisitos e permissões da máquina (correr antes do pr
 		if snap list microk8s >/dev/null 2>&1; then echo "  ✓ MicroK8s instalado"; \
 		else echo "  ✗ MicroK8s em falta — instalar (README, secção 3.4)"; ok=0; fi; \
 		if [ ! -r /var/snap/microk8s/current/args/kubelet ]; then echo "  ✗ o utilizador $$USER não acede ao MicroK8s — adicionar ao grupo microk8s (README, secção 3.3)"; ok=0; \
-		elif $(KUBECTL) get --raw=/readyz >/dev/null 2>&1; then echo "  ✓ MicroK8s a correr e acessível ao utilizador"; \
-		else echo "  ✗ MicroK8s parado — tem de ser ligado por quem administra a máquina (README, secção 3.5)"; ok=0; fi; \
+		elif timeout 10 $(KUBECTL) get --raw=/readyz >/dev/null 2>&1; then echo "  ✓ MicroK8s a correr e acessível ao utilizador"; \
+		elif $(MK8S) service-ok; then echo "  ✓ MicroK8s parado — os comandos make ligam-no"; \
+		else echo "  ✗ MicroK8s parado — falta o serviço que o liga (README, secção 3.5)"; ok=0; fi; \
+		if $(MK8S) service-ok; then echo "  ✓ o make pode ligar e parar o MicroK8s"; \
+		else echo "  ! o make não pode ligar nem parar o MicroK8s — passo único do administrador (README, secção 3.5)"; fi; \
 	else need kind "https://kind.sigs.k8s.io/"; need kubectl "https://kubernetes.io/docs/tasks/tools/"; fi; \
 	if [ -r /proc/meminfo ]; then \
 		mem=$$(awk '/MemTotal/ {printf "%d", $$2/1024/1024 + 0.5}' /proc/meminfo); \
@@ -522,6 +528,9 @@ forward-infra: kubeconfig ## [K8S] Port-forward de Grafana e Prometheus (observa
 	$(call forward,$(NAMESPACE_OBS),grafana,$(OBS_GRAFANA_PORT),3000) \
 	$(call forward,$(NAMESPACE_OBS),prometheus,$(OBS_PROMETHEUS_PORT),9090) \
 	wait
+
+stop-cluster: ## [K8S] Para o cluster e liberta toda a memória (mantém os dados); run-stg / run-prd voltam a ligá-lo
+	@$(stop_cluster)
 
 stop-infra: ## [STG] Remove a observabilidade de STG (Prometheus e Grafana) para libertar memória; PRD não precisa dela
 	@$(MAKE) --no-print-directory kubeconfig

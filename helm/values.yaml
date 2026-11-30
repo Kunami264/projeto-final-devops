@@ -53,7 +53,7 @@ web:
 
 ingress:
   enabled: false
-  className: public
+  className: projeto-final
   controllerNamespace: ingress
   host: ""
   anyHost: false
