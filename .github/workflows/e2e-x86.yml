@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
+      # O sudo aqui é do runner do GitHub: instala os programas e muda para o utilizador de teste.
       # Corre o make como o utilizador "prof", que não tem sudo: qualquer pedido de sudo faz falhar o teste
       PROF: sudo -iu prof make -C /home/prof/ProjetoFinal
     steps:
@@ -39,7 +40,6 @@ jobs:
           sudo snap install microk8s --classic --channel=1.33/stable
           sudo snap install helm --classic
           sudo microk8s status --wait-ready --timeout 600
-          echo "127.0.0.1 projeto-final.test" | sudo tee -a /etc/hosts
           sudo useradd -m -s /bin/bash -G docker,microk8s prof
           sudo cp -r "$GITHUB_WORKSPACE" /home/prof/ProjetoFinal
           sudo chown -R prof:prof /home/prof/ProjetoFinal
@@ -60,7 +60,7 @@ jobs:
         run: |
           $PROF stop-stg stop-infra
           $PROF run-prd
-          python3 scripts/demo.py --base-url https://projeto-final.test --insecure
+          python3 scripts/demo.py --base-url https://projeto-final.localhost --insecure
           sudo microk8s kubectl get pods -A | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: make clean e PRD volta a subir
@@ -70,7 +70,7 @@ jobs:
           sudo microk8s kubectl get all -A 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           $PROF build-prd
           $PROF run-prd
-          python3 scripts/demo.py --base-url https://projeto-final.test --insecure
+          python3 scripts/demo.py --base-url https://projeto-final.localhost --insecure
 
       - name: Diagnóstico (só em caso de falha)
         if: failure()

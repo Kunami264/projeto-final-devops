@@ -6,10 +6,6 @@ on:
       confirmar:
         description: 'Escreve "limpar" para confirmar a destruição de todos os ambientes'
         required: true
-      parar_microk8s:
-        description: "Parar o MicroK8s no fim"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -35,10 +31,6 @@ jobs:
 
       - name: Limpar todos os ambientes
         run: make clean
-
-      - name: Parar o MicroK8s
-        if: inputs.parar_microk8s
-        run: sudo snap stop microk8s || true
 
       - name: Remover ficheiro sensível do disco do runner
         if: always()

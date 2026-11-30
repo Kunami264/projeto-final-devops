@@ -54,7 +54,7 @@ INGRESS_NS      ?= ingress
 PRD_PORT        ?= 443
 PRD_PORT_SUFFIX :=
 CLUSTER_HINT    := Ver o estado com: microk8s status --wait-ready
-# Nenhum destes passos usa sudo: ver scripts/microk8s.sh ("microk8s enable/disable/ctr" pedem sudo por dentro)
+# Tudo com as permissões do grupo microk8s, sem root: ver scripts/microk8s.sh
 MK8S             := KUBECTL="$(KUBECTL)" DOCKER="$(DOCKER)" bash scripts/microk8s.sh
 cluster_up       = $(MK8S) up;
 cluster_images   = $(MK8S) images
@@ -62,7 +62,7 @@ docker_containers = $(DOCKER) ps -qa
 load_images      = $(MK8S) load $(1)
 unload_image     = $(MK8S) rmi $(1)
 prune_images     = $(MK8S) prune
-# Apaga tudo, incluindo a rede (Calico) do kube-system; o run-stg/run-prd seguinte repõe-na, sem sudo
+# Apaga tudo, incluindo a rede (Calico) do kube-system; o run-stg/run-prd seguinte repõe-na
 delete_all       = $(MK8S) wipe
 enable_addons    = $(MK8S) addons
 disable_addons   = $(MK8S) remove-addons
@@ -91,7 +91,8 @@ NAMESPACE_LEGACY_AUTH := auth
 NAMESPACE_OBS   := observability
 
 # PRD — ponto de entrada HTTPS (Ingress)
-PRD_HOST        ?= projeto-final.test
+# Os nomes *.localhost apontam sempre para a própria máquina: não é preciso DNS nem /etc/hosts
+PRD_HOST        ?= projeto-final.localhost
 PRD_URL         := https://$(PRD_HOST)$(PRD_PORT_SUFFIX)
 TLS_SECRET      := projeto-final-tls
 CERT_DIR        := .certs
@@ -249,26 +250,26 @@ check: ## Verifica pré-requisitos e permissões da máquina (correr antes do pr
 	@echo "===== Pré-requisitos e permissões (cluster: $(CLUSTER)) ====="
 	@ok=1; \
 	need() { if command -v "$$1" >/dev/null 2>&1; then echo "  ✓ $$1"; else echo "  ✗ $$1 em falta — $$2"; ok=0; fi; }; \
-	need make "sudo apt install make"; \
-	need git "sudo apt install git"; \
-	need curl "sudo apt install curl"; \
-	need openssl "sudo apt install openssl"; \
-	need $(PYTHON) "sudo apt install python3"; \
+	need make "instalar (README, secção 3.2)"; \
+	need git "instalar (README, secção 3.2)"; \
+	need curl "instalar (README, secção 3.2)"; \
+	need openssl "instalar (README, secção 3.2)"; \
+	need $(PYTHON) "instalar (README, secção 3.2)"; \
 	if $(PYTHON) -c 'import venv, ensurepip' >/dev/null 2>&1; then echo "  ✓ módulo venv do Python"; \
-	else echo "  ✗ módulo venv do Python em falta — sudo apt install python3-venv"; ok=0; fi; \
+	else echo "  ✗ módulo venv do Python em falta — instalar (README, secção 3.2)"; ok=0; fi; \
 	need docker "instalar o Docker Engine: https://docs.docker.com/engine/install/ubuntu/"; \
-	if docker info >/dev/null 2>&1; then echo "  ✓ Docker acessível sem sudo"; \
-	else echo "  ✗ o utilizador $$USER não acede ao Docker — sudo usermod -aG docker $$USER e voltar a iniciar sessão"; ok=0; fi; \
+	if docker info >/dev/null 2>&1; then echo "  ✓ Docker acessível ao utilizador"; \
+	else echo "  ✗ o utilizador $$USER não acede ao Docker — adicionar ao grupo docker (README, secção 3.3)"; ok=0; fi; \
 	if $(COMPOSE) version >/dev/null 2>&1; then echo "  ✓ Docker Compose ($(COMPOSE))"; \
-	else echo "  ✗ Docker Compose em falta — sudo apt install docker-compose-plugin"; ok=0; fi; \
-	need helm "sudo snap install helm --classic"; \
+	else echo "  ✗ Docker Compose em falta — instalar (README, secção 3.2)"; ok=0; fi; \
+	need helm "instalar (README, secção 3.2)"; \
 	if [ "$(CLUSTER)" = microk8s ]; then \
-		need fuser "sudo apt install psmisc"; \
+		need fuser "instalar o pacote psmisc (README, secção 3.2)"; \
 		if snap list microk8s >/dev/null 2>&1; then echo "  ✓ MicroK8s instalado"; \
-		else echo "  ✗ MicroK8s em falta — sudo snap install microk8s --classic"; ok=0; fi; \
-		if [ ! -r /var/snap/microk8s/current/args/kubelet ]; then echo "  ✗ o utilizador $$USER não acede ao MicroK8s — sudo usermod -aG microk8s $$USER e voltar a iniciar sessão"; ok=0; \
-		elif $(KUBECTL) get --raw=/readyz >/dev/null 2>&1; then echo "  ✓ MicroK8s a correr e acessível sem sudo"; \
-		else echo "  ! MicroK8s parado — o make arranca-o (sudo microk8s start, com explicação no ecrã)"; fi; \
+		else echo "  ✗ MicroK8s em falta — instalar (README, secção 3.4)"; ok=0; fi; \
+		if [ ! -r /var/snap/microk8s/current/args/kubelet ]; then echo "  ✗ o utilizador $$USER não acede ao MicroK8s — adicionar ao grupo microk8s (README, secção 3.3)"; ok=0; \
+		elif $(KUBECTL) get --raw=/readyz >/dev/null 2>&1; then echo "  ✓ MicroK8s a correr e acessível ao utilizador"; \
+		else echo "  ✗ MicroK8s parado — tem de ser ligado por quem administra a máquina (README, secção 3.5)"; ok=0; fi; \
 	else need kind "https://kind.sigs.k8s.io/"; need kubectl "https://kubernetes.io/docs/tasks/tools/"; fi; \
 	if [ -r /proc/meminfo ]; then \
 		mem=$$(awk '/MemTotal/ {printf "%d", $$2/1024/1024 + 0.5}' /proc/meminfo); \
@@ -290,7 +291,7 @@ check: ## Verifica pré-requisitos e permissões da máquina (correr antes do pr
 	if command -v systemd-detect-virt >/dev/null 2>&1; then echo "  ✓ virtualização: $$(systemd-detect-virt || true)"; fi; \
 	if command -v timedatectl >/dev/null 2>&1; then \
 		if timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -qx yes; then echo "  ✓ relógio sincronizado (NTP)"; \
-		else echo "  ! relógio não sincronizado — uma hora errada invalida os tokens do cluster e da aplicação: sudo timedatectl set-ntp true"; fi; \
+		else echo "  ! relógio não sincronizado — uma hora errada invalida os tokens do cluster e da aplicação (README, secção 3.1)"; fi; \
 	fi; \
 	if [ $$ok = 1 ]; then echo "===== Máquina pronta ✅ ====="; else echo "===== Corrigir os pontos assinalados com ✗ e voltar a correr make check ====="; exit 1; fi
 
@@ -317,7 +318,7 @@ $(STAMP_STG): requirements-stg.txt | $(VENV_PY)
 # KUBERNETES — acesso do Helm ao cluster
 # ════════════════════════════════════════════════════════════════════
 
-kubeconfig: ## [K8S] Gera o kubeconfig que o Helm usa (arranca o MicroK8s se estiver parado)
+kubeconfig: ## [K8S] Gera o kubeconfig que o Helm usa 
 	@$(cluster_up) \
 	umask 077; \
 	if $(KUBECONFIG_CMD) > $(KUBECONFIG_FILE).tmp 2> $(KUBECONFIG_FILE).err && [ -s $(KUBECONFIG_FILE).tmp ]; then \
@@ -509,7 +510,7 @@ run-infra: cluster-addons ## [STG] Aplica a observabilidade de STG (Prometheus e
 	@$(call rollout,prometheus,$(NAMESPACE_OBS),300s)
 	@$(call rollout,grafana,$(NAMESPACE_OBS),300s)
 
-forward-infra: ## [K8S] Port-forward de Grafana e Prometheus (observabilidade de STG)
+forward-infra: kubeconfig ## [K8S] Port-forward de Grafana e Prometheus (observabilidade de STG)
 	@echo ""
 	@echo "===== [K8S] Observabilidade de STG (não há em PRD) ====="
 	@echo "  Grafana                   http://localhost:$(OBS_GRAFANA_PORT)      admin / admin"
@@ -590,7 +591,7 @@ test-stg: integration-stg ## [STG] Testes de integração e smoke; se passarem, 
 	@echo "===== [STG] ✅ Staging validado — a promover as imagens para PRD ====="
 	@$(MAKE) --no-print-directory prepare-prd
 
-integration-stg: $(STAMP_STG) ## [STG] Apenas os testes de integração e smoke contra Staging (sem preparar PRD)
+integration-stg: kubeconfig $(STAMP_STG) ## [STG] Apenas os testes de integração e smoke contra Staging (sem preparar PRD)
 	@echo "===== [STG] A abrir port-forwards e a executar os testes ====="
 	@$(call kill_ports,$(STG_PORTS)); \
 	trap '$(call kill_ports,$(STG_PORTS))' EXIT; \
@@ -611,7 +612,7 @@ prepare-prd: ## [STG→PRD] Promove as imagens validadas em STG para PRD (docker
 	done
 	@echo "===== [STG] ✅ Imagens promovidas. STG já não é necessário: make stop-stg stop-infra (liberta memória) e make run-prd ====="
 
-demo-stg: ## [STG] Cria, edita e apaga um utilizador e uma encomenda em Staging
+demo-stg: kubeconfig ## [STG] Cria, edita e apaga um utilizador e uma encomenda em Staging
 	@$(call kill_ports,$(STG_PORTS)); \
 	trap '$(call kill_ports,$(STG_PORTS))' EXIT; \
 	$(call forward,$(NAMESPACE_STG),service-users,$(STG_USERS_PORT),8002) \
@@ -620,7 +621,7 @@ demo-stg: ## [STG] Cria, edita e apaga um utilizador e uma encomenda em Staging
 	USERS_URL=$(STG_USERS_URL) ORDERS_URL=$(STG_ORDERS_URL) \
 	$(PYTHON) scripts/demo.py --username '$(DEMO_USERNAME)' --password '$(DEMO_PASSWORD)'
 
-forward-stg: ## [STG] Port-forward do site e das APIs de Staging (uso manual)
+forward-stg: kubeconfig ## [STG] Port-forward do site e das APIs de Staging (uso manual)
 	@echo ""
 	@echo "===== [STG] Port-forward ativo ====="
 	@echo "  BACKOFFICE (aplicação)      $(STG_WEB_URL)       $(DEMO_USERNAME) / $(DEMO_PASSWORD)"
@@ -709,7 +710,7 @@ run-prd: require-prd cluster-addons ## [PRD] Sobe Produção (requer as imagens:
 	@if [ ! -f $(CERT_DIR)/tls.crt ]; then \
 		openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
 			-keyout $(CERT_DIR)/tls.key -out $(CERT_DIR)/tls.crt \
-			-subj "/CN=$(PRD_HOST)" -addext "subjectAltName=DNS:$(PRD_HOST)" 2>/dev/null; \
+			-subj "/CN=$(PRD_HOST)" -addext "subjectAltName=DNS:$(PRD_HOST),IP:127.0.0.1" 2>/dev/null; \
 		chmod 600 $(CERT_DIR)/tls.key; \
 		echo "  gerado em $(CERT_DIR)"; \
 	fi
@@ -751,17 +752,9 @@ else
 	$(KUBECTL) logs -n $(INGRESS_NS) -l name=nginx-ingress-microk8s --tail=30 || true; \
 	exit 1
 endif
-	@if ! grep -qE '[[:space:]]$(PRD_HOST)([[:space:]]|$$)' /etc/hosts; then \
-		echo "===== [PRD] Nome $(PRD_HOST) ====="; \
-		echo "  Comando:  echo '127.0.0.1 $(PRD_HOST)' | sudo tee -a /etc/hosts"; \
-		echo "  Porquê:   não há DNS público para $(PRD_HOST); só o root pode escrever no /etc/hosts. Só acontece uma vez."; \
-		if [ -t 0 ] || sudo -n true 2>/dev/null; then \
-			echo '127.0.0.1 $(PRD_HOST)' | sudo tee -a /etc/hosts >/dev/null && echo "  ✓ adicionado" || echo "  ! não adicionado: PRD está a correr, mas o nome só abre no browser depois deste comando"; \
-		else echo "  ! sem terminal para pedir a password: PRD está a correr, mas o nome só abre no browser depois deste comando"; fi; \
-	fi
 	@$(MAKE) --no-print-directory status-prd info-prd
 
-status-prd: ## [PRD] Estado dos workloads (health-checks do Kubernetes, HPA, Ingress)
+status-prd: kubeconfig ## [PRD] Estado dos workloads (health-checks do Kubernetes, HPA, Ingress)
 	$(KUBECTL) get deploy,pods,hpa,pdb,ingress -n $(NAMESPACE_PRD)
 
 info-prd: ## [PRD] Mostra como aceder a Produção
@@ -773,6 +766,9 @@ info-prd: ## [PRD] Mostra como aceder a Produção
 	@echo ""
 ifeq ($(CLUSTER),kind)
 	@echo "  Cluster kind: deixar a correr noutro terminal   make forward-prd"
+endif
+ifneq ($(CLUSTER),kind)
+	@echo "  De outro computador da rede: https://$$(hostname -I | cut -d' ' -f1)/"
 endif
 	@echo "  Certificado self-signed: o browser mostra um aviso na primeira visita."
 	@echo "  Como usar: README, secções 4.3 e 6."
@@ -796,7 +792,7 @@ stop-prd: ## [PRD] Remove a release de Produção (mantém namespace, imagens e 
 	@$(MAKE) --no-print-directory kubeconfig
 	@if $(HELM) status $(RELEASE) -n $(NAMESPACE_PRD) >/dev/null 2>&1; then $(call progress,$(NAMESPACE_PRD),5m) $(HELM) uninstall $(RELEASE) -n $(NAMESPACE_PRD) --wait || true; else echo "  a aplicação não está instalada em $(NAMESPACE_PRD)"; fi
 
-clean-prd: ## [PRD] Limpeza completa de PRD (lógica das aulas): release, namespace, PVs órfãos, Ingress, TLS, imagens, /etc/hosts
+clean-prd: ## [PRD] Limpeza completa de PRD (lógica das aulas): release, namespace, PVs órfãos, Ingress, TLS, imagens
 	@echo "===== [CLEAN PRD] Parar e remover a aplicação (Helm) ====="
 	@$(MAKE) --no-print-directory kubeconfig
 	@if $(HELM) status $(RELEASE) -n $(NAMESPACE_PRD) >/dev/null 2>&1; then $(call progress,$(NAMESPACE_PRD),5m) $(HELM) uninstall $(RELEASE) -n $(NAMESPACE_PRD) --wait || true; else echo "  a aplicação não está instalada em $(NAMESPACE_PRD)"; fi
@@ -812,14 +808,7 @@ clean-prd: ## [PRD] Limpeza completa de PRD (lógica das aulas): release, namesp
 	$(docker_prune)
 	@echo "===== [CLEAN PRD] Certificado TLS gerado por run-prd ====="
 	rm -rf $(CERT_DIR)
-	@echo "===== [CLEAN PRD] Entrada $(PRD_HOST) no /etc/hosts e port-forwards ====="
-	-@if grep -qE '[[:space:]]$(PRD_HOST)([[:space:]]|$$)' /etc/hosts; then \
-		echo "  Comando:  sudo sed -i '/ $(PRD_HOST)$$/d' /etc/hosts"; \
-		echo "  Porquê:   o make run-prd acrescentou essa linha, e só o root pode escrever no /etc/hosts"; \
-		if [ -t 0 ] || sudo -n true 2>/dev/null; then \
-			sudo sed -i '/ $(PRD_HOST)$$/d' /etc/hosts && echo "  removida" || echo "  ! não removida: a linha continua no /etc/hosts (inofensiva)"; \
-		else echo "  ! sem terminal para pedir a password: a linha continua no /etc/hosts (inofensiva)"; fi; \
-	else echo "  não existe"; fi
+	@echo "===== [CLEAN PRD] Port-forwards ====="
 	@$(call kill_ports,$(PRD_PORT))
 	$(call k8s_state,$(NAMESPACE_PRD))
 

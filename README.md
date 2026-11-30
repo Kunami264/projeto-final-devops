@@ -51,7 +51,7 @@ A plataforma destina-se a organizações que necessitam de registar os seus clie
 
 O HLD principal mostra o ambiente de **produção (PRD)** na perspetiva do cliente, em cinco passos numerados:
 
-1. O cliente abre `https://projeto-final.test` no browser e entra pela porta **443** (HTTPS), a única aberta na VM. A porta 80 apenas redireciona para a 443. O nome `projeto-final.test` tem de apontar para a VM: `make run-prd` acrescenta essa entrada ao `/etc/hosts`.
+1. O cliente abre `https://10.211.55.4` (o IP da VM) no browser, ou `https://projeto-final.localhost` dentro da própria VM, e entra pela porta **443** (HTTPS), a única aberta. A porta 80 apenas redireciona para a 443. Nenhum dos endereços precisa de DNS nem de alterar o `/etc/hosts`.
 2. O Ingress NGINX termina o HTTPS e entrega o pedido ao serviço certo: o site (`/`), a API de clientes (`/users`) ou a API de encomendas (`/orders`).
 3. No login (`/auth/token`), a API de clientes confirma o utilizador e a password e devolve um token de acesso (JWT).
 4. Cada API valida o token antes de responder. A API de encomendas confirma o cliente na API de clientes.
@@ -126,9 +126,9 @@ O Trivy não precisa de ser instalado: corre num contentor (`aquasec/trivy`). O 
 
 | Permissão | Para quê | Como obter |
 |---|---|---|
-| Acesso ao Docker sem `sudo` | Todos os comandos `make` usam `docker` diretamente | `sudo usermod -aG docker $USER` e iniciar nova sessão (ou `newgrp docker`) |
-| Acesso ao MicroK8s sem `sudo` | Preparar o cluster, carregar imagens, subir e limpar os ambientes: nenhum destes passos usa `sudo` (ver a secção 3.5) | `sudo usermod -aG microk8s $USER` e iniciar nova sessão (ou `newgrp microk8s`) |
-| `sudo` (preparação da máquina) | Instalar os programas e adicionar o utilizador aos grupos, uma única vez. Os únicos usos nos comandos `make` estão na secção 3.5 | Utilizador no grupo `sudo` |
+| Acesso ao Docker | Todos os comandos `make` usam `docker` diretamente | `sudo usermod -aG docker $USER` e iniciar nova sessão (ou `newgrp docker`) |
+| Acesso ao MicroK8s | Todos os comandos `make` de STG e PRD | `sudo usermod -aG microk8s $USER` e iniciar nova sessão (ou `newgrp microk8s`) |
+| Administrador (só para preparar a máquina) | Instalar os programas (3.2 e 3.4) e adicionar o utilizador aos dois grupos, uma única vez. **Nenhum comando do projeto usa `sudo`** (secção 3.5) | — |
 | Portas livres | Acesso aos serviços | DEV: 8000–8002, 3000, 9090, 16686, 4317 e 9500 (SonarQube). STG: 8100–8102. Ferramentas do cluster: 3100 e 9190. PRD: 80 e 443 |
 
 `make check` confirma estas permissões antes do primeiro *build*.
@@ -147,14 +147,13 @@ Iniciar nova sessão (ou `newgrp microk8s`) para o grupo ficar ativo.
 
 O DNS, o armazenamento e as métricas são instalados automaticamente por `make run-stg` e `make run-prd`, e o Ingress por `make run-prd`. `make clean` remove-os.
 
-### 3.5 Utilização de `sudo`
+### 3.5 O projeto não usa `sudo`
 
-Os comandos `microk8s enable`, `microk8s disable` e `microk8s ctr` chamam `sudo` por dentro, sem explicar porquê. O projeto não os usa: `scripts/microk8s.sh` aplica com `kubectl` os mesmos manifestos que vêm com o MicroK8s e carrega as imagens pelo *socket* do containerd, ao qual o grupo `microk8s` tem acesso. Restam dois usos de `sudo`, e o `make` mostra o comando e o motivo antes de a palavra-passe ser pedida:
+Nenhum comando `make`, *script* ou *workflow* de entrega usa `sudo`. Basta pertencer aos grupos `docker` e `microk8s`:
 
-| Quando | Comando | Porquê |
-|---|---|---|
-| Só se o MicroK8s estiver parado (ou a correr sem responder) | `sudo microk8s start` (ou `sudo snap restart microk8s`) | É um serviço do sistema (systemd): só o root o pode arrancar |
-| Primeiro `make run-prd`, e `make clean-prd` / `make clean` | Escrever ou apagar a linha `projeto-final.test` no `/etc/hosts` | Não há DNS público para este nome, e só o root pode alterar o ficheiro. Se a palavra-passe não for dada, o comando continua e avisa |
+- **Cluster:** o `microk8s enable`, `disable` e `ctr` pedem `sudo` por dentro, por isso não são usados. `scripts/microk8s.sh` aplica com `kubectl` os manifestos que vêm com o MicroK8s e carrega as imagens pelo *socket* do containerd.
+- **Endereço de PRD:** `projeto-final.localhost` aponta sempre para a própria máquina, e de fora usa-se o IP. Não é preciso alterar o `/etc/hosts`.
+- **MicroK8s:** o projeto não o liga nem o desliga. Depois de instalado, arranca com a máquina. Se alguém o tiver desligado com `microk8s stop`, fica desligado mesmo depois de reiniciar, e só o administrador da máquina o pode voltar a ligar (`microk8s start`). Nesse caso o `make` para logo e explica, sem pedir palavras-passe. Para evitar a situação, não usar `microk8s stop`: `make stop-stg stop-infra stop-prd` liberta a memória da aplicação sem desligar o cluster.
 
 Em sistemas sem MicroK8s (macOS ou Windows), a solução executa igualmente num cluster [kind](https://kind.sigs.k8s.io/), criado com `kind create cluster --name dev`. O `Makefile` deteta automaticamente o cluster disponível e os comandos são os mesmos; a única diferença reside no acesso a PRD (secção 4.3).
 
@@ -224,14 +223,14 @@ PRD sobe sozinho: no cluster ficam apenas a aplicação (`production`), o Ingres
 |---|---|---|
 | 1. Imagens | `make build-stg run-stg test-stg` | Caminho recomendado: PRD recebe as imagens validadas em STG. Depois, `make stop-stg stop-infra` liberta a memória: STG não precisa de ficar a correr. Alternativas: `make build-prd` (constrói só as imagens de PRD) ou `make pull-prd` (descarrega-as do GHCR) |
 | 2. Publicação (opcional) | `make push-prd` | Publica as imagens no registo (GHCR), para outra máquina as descarregar |
-| 3. Arranque | `make run-prd` | Começa por verificar as imagens: se faltarem, para logo e indica os comandos a executar, por ordem. Depois prepara o cluster, gera o certificado TLS, carrega as imagens, sobe a aplicação em HTTPS e acrescenta `projeto-final.test` ao `/etc/hosts` |
+| 3. Arranque | `make run-prd` | Começa por verificar as imagens: se faltarem, para logo e indica os comandos a executar, por ordem. Depois prepara o cluster, gera o certificado TLS, carrega as imagens e sobe a aplicação em HTTPS |
 | 4. Verificação | `make status-prd` | Apresenta as réplicas, os *health-checks*, o escalonamento automático e o Ingress |
 
-O site responde no endereço `projeto-final.test`. O `make run-prd` acrescenta-o ao `/etc/hosts` se ainda não existir (secção 3.5).
+Na máquina do cluster, o site responde em `projeto-final.localhost`; de outro computador da rede, no IP da máquina (o `make run-prd` mostra-o).
 
-O site de gestão fica disponível em <https://projeto-final.test/>. Os pedidos em HTTP são redirecionados para HTTPS. O certificado gerado é autoassinado, pelo que o navegador apresenta um aviso na primeira visita.
+O site de gestão fica disponível em <https://projeto-final.localhost/>. Os pedidos em HTTP são redirecionados para HTTPS. O certificado gerado é autoassinado, pelo que o navegador apresenta um aviso na primeira visita.
 
-Em cluster kind, o ponto de entrada não ocupa a porta 443 da máquina: é necessário manter em execução `make forward-prd` e utilizar <https://projeto-final.test:8443/>.
+Em cluster kind, o ponto de entrada não ocupa a porta 443 da máquina: é necessário manter em execução `make forward-prd` e utilizar <https://projeto-final.localhost:8443/>.
 
 A disponibilidade em produção é assegurada pelos *health-checks* do Kubernetes (*readiness* e *liveness*) e pelo escalonamento automático.
 
@@ -255,7 +254,7 @@ Sempre que é solicitada autenticação: utilizador **`admin`**, palavra-passe *
 | | DEV | STG | PRD |
 |---|---|---|---|
 | **Condição prévia** | `make run-dev` | `make forward-stg` (site) e `make forward-infra` (ferramentas) | — |
-| **Site de gestão** | <http://localhost:8000> | <http://localhost:8100> | <https://projeto-final.test/> |
+| **Site de gestão** | <http://localhost:8000> | <http://localhost:8100> | <https://projeto-final.localhost/> |
 | **Grafana** | <http://localhost:3000> | <http://localhost:3100> | — (sem observabilidade em PRD) |
 | **Prometheus** | <http://localhost:9090> | <http://localhost:9190> | — (sem observabilidade em PRD) |
 | **Jaeger** | <http://localhost:16686> | — (rastreio só em DEV) | — |
@@ -345,13 +344,13 @@ sum(rate(http_requests_total[5m])) by (service)
 | `make stop-dev`, `make stop-stg`, `make stop-prd` | Para o ambiente, preservando os dados e as imagens |
 | `make clean-dev` | Limpeza Docker completa: `docker compose down -v --rmi all --remove-orphans`, paragem de todos os contentores, `docker system prune -af --volumes`, `volume prune`, `network prune` e `builder prune`; remove ainda o `.venv` e os ficheiros temporários e apresenta `docker system df`. **Elimina os dados** |
 | `make clean-stg` | Remove a aplicação e o *namespace* `staging`, todas as imagens do projeto (no cluster e no Docker). **Elimina os dados** |
-| `make clean-prd` | Remove a aplicação, o *namespace* `production` (com o Secret TLS), o certificado gerado em `.certs` e a entrada `projeto-final.test` do `/etc/hosts`. **Elimina os dados** |
+| `make clean-prd` | Remove a aplicação, o *namespace* `production` (com o Secret TLS) e o certificado gerado em `.certs`. **Elimina os dados** |
 | `make clean-infra` | Remove a monitorização de STG, o Ingress controller, o RBAC de cluster do Prometheus, as imagens de terceiros carregadas no cluster e remove os componentes que o projeto instalou no cluster (métricas, armazenamento e DNS) |
 | `make sonar-down` | Para o SonarQube, preservando as análises |
 | `make clean-sonar` | Remove o SonarQube: contentor, volumes (análises) e imagem |
 | `make clean` | Executa todas as limpezas anteriores, apaga os recursos que restem em todos os *namespaces* (`kubectl delete all --all --all-namespaces`, incluindo o `kube-system`) e as imagens do cluster sem uso (`ctr images prune --all`), e remove os ficheiros de acesso ao cluster (`kubeconfig-*.yaml`) e os *port-forwards* ativos |
 
-Após `make clean` não subsiste qualquer recurso do projeto no cluster nem na máquina; permanece apenas o MicroK8s instalado. O `delete all` apaga também a rede do cluster (Calico), que vem com o MicroK8s e que este não volta a criar sozinho. O `make run-stg` ou `make run-prd` seguinte deteta que falta e repõe-na a partir do próprio MicroK8s (`microk8s kubectl apply -f /var/snap/microk8s/current/args/cni-network/cni.yaml`), e volta a instalar o DNS, o armazenamento, as métricas e o Ingress, tudo sem `sudo`. Depois da limpeza, o único recurso que se vê no cluster é o serviço `kubernetes`, que o próprio Kubernetes recria sempre. Se o MicroK8s estiver parado e não puder ser arrancado, `make clean` falha logo, sem apagar nada. Em cluster kind (testes locais), o `delete all` salta os *namespaces* do próprio cluster, porque a rede do kind não se repõe sozinha. **Atenção:** `make clean-dev` (incluído em `make clean`) para e remove todos os contentores, imagens e volumes Docker da máquina, e não apenas os deste projeto. Em cluster kind, o nó do cluster é preservado. A remoção da entrada do `/etc/hosts` pede a palavra-passe de administrador.
+Após `make clean` não subsiste qualquer recurso do projeto no cluster nem na máquina; permanece apenas o MicroK8s instalado. O `delete all` apaga também a rede do cluster (Calico), que vem com o MicroK8s e que este não volta a criar sozinho. O `make run-stg` ou `make run-prd` seguinte deteta que falta e repõe-na a partir do próprio MicroK8s (`microk8s kubectl apply -f /var/snap/microk8s/current/args/cni-network/cni.yaml`), e volta a instalar o DNS, o armazenamento, as métricas e o Ingress. Depois da limpeza, o único recurso que se vê no cluster é o serviço `kubernetes`, que o próprio Kubernetes recria sempre. Se o MicroK8s estiver parado, `make clean` falha logo, sem apagar nada. Em cluster kind (testes locais), o `delete all` salta os *namespaces* do próprio cluster, porque a rede do kind não se repõe sozinha. **Atenção:** `make clean-dev` (incluído em `make clean`) para e remove todos os contentores, imagens e volumes Docker da máquina, e não apenas os deste projeto. Em cluster kind, o nó do cluster é preservado.
 
 **Entrega:** `make zip` gera `ProjetoFinal.zip` a partir do Git (`git archive`), com a pasta `ProjetoFinal/` na raiz e sem ficheiros locais (`.venv`, certificados, relatórios, pastas do computador). Exige que as alterações estejam em *commit*.
 
@@ -361,18 +360,18 @@ Após `make clean` não subsiste qualquer recurso do projeto no cluster nem na m
 
 | Mensagem | Causa | Resolução |
 |---|---|---|
-| `Não foi possível obter o kubeconfig do cluster` | O MicroK8s não está instalado ou não arrancou | Os comandos `make` arrancam automaticamente o MicroK8s quando está parado e apresentam o erro devolvido. Se não estiver instalado: `sudo snap install microk8s --classic` |
+| `O MicroK8s está parado` ou `Não foi possível obter o kubeconfig do cluster` | O MicroK8s foi desligado com `microk8s stop` ou não está instalado | Ver as secções 3.4 e 3.5 |
 | `PRD ainda não pode arrancar` ao executar `make run-prd` | Faltam as imagens de PRD | Executar os comandos indicados, por ordem: `make build-stg`, `make run-stg`, `make test-stg` (ou `make build-prd` / `make pull-prd`) |
 | `kubernetes cluster unreachable` ao utilizar o `helm` diretamente | O Helm não tem indicação do cluster a utilizar | Executar `make kubeconfig` e acrescentar `--kubeconfig kubeconfig-make.yaml` ao comando. Os comandos `make` fazem-no automaticamente |
 | `UPGRADE FAILED: "projeto-final" has no deployed releases` | Uma instalação anterior foi interrompida | Os comandos `make run-stg` e `make run-prd` e o pipeline removem automaticamente a instalação incompleta |
 | `Credenciais do SonarQube recusadas` | A palavra-passe do SonarQube foi alterada manualmente no painel | `make security SONAR_PASSWORD=<palavra-passe atual>`, ou `make clean-sonar` para recriar o servidor |
 | `Connection refused` nos primeiros testes de `make test-stg` | A porta local do *port-forward* abria antes de o túnel até ao *pod* responder | Corrigido: antes do primeiro teste, `tests/conftest.py` espera (até 120 s) que o site e as APIs respondam por HTTP, e os endereços usam `127.0.0.1`. Se o tempo esgotar, a mensagem indica o serviço em falta: confirmar os *pods* com `kubectl get pods -n staging` |
-| `o kubelet não tem DNS configurado` | Um `microk8s disable dns` (usado por versões anteriores do `make clean`) retirou o DNS ao kubelet | Resolvido automaticamente e sem `sudo`: o `make` indica o DNS diretamente nos *pods*. O pipeline não faz este ajuste; no *runner*, repor uma vez com `sudo microk8s enable dns` |
+| `o kubelet não tem DNS configurado` | Um `microk8s disable dns` (usado por versões anteriores do `make clean`) retirou o DNS ao kubelet | Resolvido automaticamente: o `make` indica o DNS diretamente nos *pods*. O pipeline não faz este ajuste; no *runner*, o administrador repõe-no uma vez com `microk8s enable dns` |
 | `permission denied ... docker.sock` | O utilizador não pertence ao grupo `docker` | `sudo usermod -aG docker $USER` e iniciar nova sessão (secção 3.3) |
 | `ensurepip is not available` ao criar o `.venv` | Falta o módulo `venv` do Python | `sudo apt install python3-venv` |
 | A máquina fica sem memória | Vários ambientes ao mesmo tempo (DEV, STG, monitorização, SonarQube) | Nenhum ambiente precisa de outro em cima: `make stop-dev` antes de STG, `make stop-stg stop-infra` antes de PRD; `make test-dev` para DEV antes dos testes e para o SonarQube no fim. Recomendam-se 8 GB |
 | `forbidden: unable to create new content in namespace ... because it is being terminated` | Uma limpeza anterior deixou o *namespace* a meio da remoção (por exemplo, sem rede no cluster, os *pods* e os volumes não terminam) | Resolvido automaticamente: antes de instalar, `make run-stg` e `make run-prd` esperam que o *namespace* desapareça e, se ficar preso, forçam a saída dos *pods* e dos volumes |
-| `[sudo] password for ...` | O MicroK8s está parado ou falta a entrada no `/etc/hosts` | O comando e o motivo aparecem imediatamente antes (secção 3.5) |
+| `[sudo] password for ...` | Não vem do projeto: nenhum comando o usa | Confirmar que está a correr a versão atual |
 | `plugin type="calico" failed (add): ... connection is unauthorized: Unauthorized` e *pods* presos em `ContainerCreating` | O *token* que a rede do cluster (Calico) usa expirou: MicroK8s instalado há muito tempo, VM restaurada de um *snapshot* ou relógio desacertado | Resolvido automaticamente: `make run-stg` deteta o erro, reinicia o `calico-node` (que gera um *token* novo) e continua. À mão: `microk8s kubectl rollout restart daemonset/calico-node -n kube-system` |
 | `... não ficou pronto em 600 s` ao preparar o cluster | A rede, o DNS ou o armazenamento não arranca (falta de recursos, ou sem Internet para descarregar as imagens) | O comando mostra o estado do nó, os *pods* e os eventos de `kube-system`. Confirmar a hora da máquina (`timedatectl`); `microk8s inspect` gera o relatório completo |
 | `não está no grupo microk8s` | O utilizador não pertence ao grupo `microk8s` | `sudo usermod -aG microk8s $USER` e iniciar nova sessão (secção 3.3) |
@@ -434,28 +433,17 @@ A análise, a construção e os testes decorrem na infraestrutura do GitHub. Os 
 
 #### Configuração do *runner self-hosted* (uma única vez, por máquina)
 
-O *runner* corre sem terminal e não pode escrever a palavra-passe de `sudo`. O passo "Repor a rede e os addons do cluster" (`make cluster-addons`) não precisa de `sudo`; a regra seguinte serve apenas para arrancar e parar o MicroK8s.
+O *runner* só precisa dos grupos `docker` e `microk8s`: nenhum passo do pipeline usa `sudo`. O MicroK8s tem de estar a correr (secção 3.5).
 
 1. Instalar o *runner* ([instruções do GitHub](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/adding-self-hosted-runners)) com o mesmo utilizador que pertence aos grupos `docker` e `microk8s` (secção 3.3).
-2. Permitir que esse utilizador arranque ou pare o MicroK8s sem palavra-passe (substituir `<utilizador>` pelo nome do utilizador):
-
-   ```bash
-   printf '%s\n' \
-     '<utilizador> ALL=(root) NOPASSWD: /usr/bin/snap start microk8s, /usr/bin/snap stop microk8s, /snap/bin/microk8s start' \
-     > /tmp/microk8s-runner
-   sudo visudo -cf /tmp/microk8s-runner
-   sudo install -m 0440 -o root -g root /tmp/microk8s-runner /etc/sudoers.d/microk8s-runner
-   ```
-
-   Confirmar com `sudo -n -l`. A regra só abrange o arranque e a paragem do MicroK8s.
-3. Criar no repositório (*Settings → Environments*) os *environments* `dev`, `staging`, `production` (com aprovação manual) e `production-postdeploy`, com estes *secrets*:
+2. Criar no repositório (*Settings → Environments*) os *environments* `dev`, `staging`, `production` (com aprovação manual) e `production-postdeploy`, com estes *secrets*:
 
    | *Environment* | *Secrets* | Para quê |
    |---|---|---|
    | `staging` | `GHCR_PULL_TOKEN_STG`, `AUTH_JWT_SECRET_STG`, `AUTH_ADMIN_PASSWORD_STG`, `GRAFANA_ADMIN_PASSWORD_STG` | Descarregar as imagens do GHCR (*token* com `read:packages`), autenticação da aplicação e palavra-passe do Grafana |
    | `production` | `GHCR_PULL_TOKEN_PRD`, `AUTH_JWT_SECRET_PRD`, `AUTH_ADMIN_PASSWORD_PRD` | Iguais aos de STG, para PRD |
 
-   A variável `PRD_HOST` é opcional (por omissão `projeto-final.test`). As imagens são publicadas em `ghcr.io/kunami264/projeto-final-devops`. Num *fork*, o dono `kunami264` tem de ser substituído em `helm/values.yaml`, `helm/values-production.yaml`, no `--docker-username` do `pipeline.yml` e, para os comandos `make`, em `IMAGE_REPO` (`make run-prd IMAGE_REPO=ghcr.io/<dono>/projeto-final-devops`).
+   A variável `PRD_HOST` é opcional (por omissão `projeto-final.localhost`). As imagens são publicadas em `ghcr.io/kunami264/projeto-final-devops`. Num *fork*, o dono `kunami264` tem de ser substituído em `helm/values.yaml`, `helm/values-production.yaml`, no `--docker-username` do `pipeline.yml` e, para os comandos `make`, em `IMAGE_REPO` (`make run-prd IMAGE_REPO=ghcr.io/<dono>/projeto-final-devops`).
 
 ### 10.4 API
 
@@ -475,7 +463,7 @@ Todos os pedidos incluem um *token* no cabeçalho `Authorization: Bearer <token>
 | Editar encomenda | `PUT /orders/{id}` `{item, quantity}` | `orders:write` | 200 / 404 / 422 |
 | Apagar encomenda | `DELETE /orders/{id}` | `orders:write` | 204 / 404 |
 
-Exemplo em DEV (em PRD, os três endereços são substituídos por `https://projeto-final.test`):
+Exemplo em DEV (em PRD, os três endereços são substituídos por `https://projeto-final.localhost`):
 
 ```bash
 TOKEN=$(curl -sk -X POST http://localhost:8002/auth/token \
@@ -500,7 +488,7 @@ As variáveis do `Makefile` podem ser definidas na linha de comandos, sem altera
 | Variável | Valor por omissão | Exemplo |
 |---|---|---|
 | `PYTHON` | `python3.12`, se existir; caso contrário `python3` | `make build-dev PYTHON=python3.13` |
-| `PRD_HOST` | `projeto-final.test` | `make run-prd PRD_HOST=encomendas.empresa.pt` |
+| `PRD_HOST` | `projeto-final.localhost` | `make run-prd PRD_HOST=encomendas.empresa.pt` |
 | `INGRESS_CLASS`, `INGRESS_NS` | `public`, `ingress` (MicroK8s) | Para outro *Ingress controller* |
 
 ### 10.6 Estrutura do repositório

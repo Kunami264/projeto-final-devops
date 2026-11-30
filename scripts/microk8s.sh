@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Prepara e limpa o MicroK8s SEM sudo: só precisa do grupo microk8s.
+# Prepara e limpa o MicroK8s só com as permissões do grupo microk8s: nada aqui precisa de root.
 #
-# Os comandos "microk8s enable", "microk8s disable" e "microk8s ctr" chamam sudo por dentro e pedem a
-# password sem dizer porquê. Aqui não são usados:
-#   - os addons são os mesmos manifestos do MicroK8s, aplicados com kubectl;
+#   - os addons são os manifestos que vêm com o MicroK8s, aplicados com kubectl;
 #   - as imagens são carregadas pelo socket do containerd, que o grupo microk8s pode usar.
-# A única exceção é arrancar o MicroK8s quando está parado (ver "up"), e é explicada no ecrã.
+# O projeto não arranca nem para o MicroK8s: é um serviço do sistema e arranca com a máquina.
 #
 # Uso: microk8s.sh up | addons | ingress | remove-addons | wipe | load IMAGEM... | images | rmi IMAGEM
 #      | prune | dns-fallback
@@ -56,15 +54,6 @@ running() {
     K_TIMEOUT=8 k get --raw=/readyz --request-timeout=5s >/dev/null 2>&1
 }
 
-ask_root() { # <comando microk8s> <título>: mostra o comando e o motivo antes de o sudo pedir a password
-    echo "===== [K8S] $2 ====="
-    echo "  Comando:  sudo $1"
-    echo "  Porquê:   o MicroK8s é um serviço do sistema (systemd) e o Ubuntu só deixa o root arrancá-lo."
-    echo "  É o único passo da preparação do cluster que usa sudo, e só quando o MicroK8s não está a correr."
-    if ! sudo -n true 2>/dev/null && [ ! -t 0 ]; then die "Não há terminal para pedir a password"; fi
-    sudo $1 || die "Falhou: sudo $1"
-}
-
 wait_running() { # <limite em s>: 1 se não responder a tempo, com progresso
     local start=$SECONDS t
     until running; do
@@ -79,13 +68,12 @@ up() {
     [ -d $SNAP ] || die "O MicroK8s não está instalado (README, secção 3.4)"
     [ -r $DATA/args/kubelet ] || die "O utilizador $(id -un) não está no grupo microk8s (README, secção 3.3). Depois de o adicionar, iniciar nova sessão."
     if running; then return; fi
-    if [ -e $DATA/var/lock/stopped.lock ] || ! pgrep -x kubelite >/dev/null; then
-        ask_root "microk8s start" "O MicroK8s está parado"
-    elif ! wait_running 90; then
-        # Processos a correr mas sem resposta (por exemplo, só parte dos serviços arrancou): reinicia-se tudo
-        ask_root "snap restart microk8s" "O MicroK8s está a correr mas não responde"
+    if [ -e $DATA/var/lock/stopped.lock ]; then
+        echo "✗ O MicroK8s está parado: foi desligado com \"microk8s stop\"."
+        echo "  O projeto não o desliga nem o liga, porque isso exige permissões de administrador."
+        die "Quem administra a máquina tem de o voltar a ligar (README, secção 3.5). Depois, repetir o comando make."
     fi
-    wait_running 300 || { diagnose; die "O MicroK8s não respondeu em 300 s"; }
+    wait_running 300 || { diagnose; die "O MicroK8s não respondeu em 300 s (README, secção 3.5)"; }
     echo "  ✓ MicroK8s a responder"
 }
 
@@ -172,13 +160,13 @@ refresh_after_start() {
 
 apply_addon() { # <nome> <manifesto> <deployment>
     if ! k get "deployment/$3" -n $SYS >/dev/null 2>&1; then
-        echo "  $1: a instalar (kubectl apply, sem sudo)"
+        echo "  $1: a instalar (kubectl apply)"
     fi
     manifest "$2" | k apply -f - >/dev/null
 }
 
 addons() {
-    echo "  (só kubectl, sem sudo; 1-3 min na primeira vez ou depois de make clean, segundos nas seguintes)"
+    echo "  (1-3 min na primeira vez ou depois de make clean, segundos nas seguintes)"
     refresh_after_start
     network
     apply_addon "DNS (CoreDNS)" dns coredns
