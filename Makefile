@@ -324,7 +324,7 @@ $(STAMP_STG): requirements-stg.txt | $(VENV_PY)
 # KUBERNETES — acesso do Helm ao cluster
 # ════════════════════════════════════════════════════════════════════
 
-kubeconfig: ## [K8S] Gera o kubeconfig que o Helm usa 
+kubeconfig: ## [K8S] Gera o kubeconfig que o Helm usa (liga o MicroK8s se estiver parado)
 	@$(cluster_up) \
 	umask 077; \
 	if $(KUBECONFIG_CMD) > $(KUBECONFIG_FILE).tmp 2> $(KUBECONFIG_FILE).err && [ -s $(KUBECONFIG_FILE).tmp ]; then \
@@ -488,7 +488,7 @@ clean-dev: ## [DEV] Limpeza Docker completa: compose down, stop, system/volume/n
 # (aplicada por run-stg; PRD não tem observabilidade)
 # ════════════════════════════════════════════════════════════════════
 
-cluster-addons: kubeconfig ## [K8S] Ativa os addons de que STG e PRD precisam (DNS, armazenamento, métricas para o HPA)
+cluster-addons: kubeconfig ## [K8S] Instala os componentes de que STG e PRD precisam (DNS, armazenamento, métricas para o HPA)
 	@echo "===== [K8S] Addons do cluster (DNS, armazenamento e métricas) ====="
 	@$(enable_addons)
 	@if $(KUBECTL) get namespace $(NAMESPACE_LEGACY_AUTH) >/dev/null 2>&1; then \
@@ -537,7 +537,7 @@ stop-infra: ## [STG] Remove a observabilidade de STG (Prometheus e Grafana) para
 	-@$(call ns_delete,$(NAMESPACE_OBS))
 	@$(call kill_ports,$(OBS_PORTS))
 
-clean-infra: ## [K8S] Remove a monitorização, o Ingress controller, o RBAC de cluster, as imagens de terceiros e os addons ativados pelo projeto
+clean-infra: ## [K8S] Remove a monitorização, o Ingress controller, o RBAC de cluster, as imagens de terceiros e os componentes instalados pelo projeto
 	@echo "===== [CLEAN K8S] Namespace $(NAMESPACE_OBS) (inclui PVCs) e Keycloak de versões anteriores ====="
 	@$(MAKE) --no-print-directory kubeconfig
 	-@$(call ns_delete,$(NAMESPACE_OBS) $(NAMESPACE_LEGACY_AUTH))
