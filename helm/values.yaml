@@ -96,3 +96,7 @@ podDisruptionBudget:
 
 networkPolicy:
   enabled: true
+
+# Preenchido pelo Makefile só quando o kubelet do MicroK8s não tem --cluster-dns
+dns:
+  nameserver: ""

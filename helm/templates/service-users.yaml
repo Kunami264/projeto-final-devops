@@ -24,6 +24,9 @@ spec:
         prometheus.io/path: "/metrics"
       {{- end }}
     spec:
+      {{- with include "projeto-final.dns" . }}
+      {{- . | trim | nindent 6 }}
+      {{- end }}
       imagePullSecrets:
         - name: {{ .Values.image.pullSecretName }}
       initContainers:

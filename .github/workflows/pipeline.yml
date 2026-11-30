@@ -350,7 +350,7 @@ jobs:
 
       # Depois de um make clean o cluster fica sem rede (Calico), DNS e armazenamento: os PVCs ficavam Pending
       - name: Repor a rede e os addons do cluster (Calico, DNS, armazenamento, métricas)
-        run: make cluster-addons MICROK8S="sudo -n /snap/bin/microk8s" KUBECTL="microk8s kubectl"
+        run: make cluster-addons
 
       - name: Remover o Keycloak de versões anteriores (namespace auth)
         run: kubectl delete namespace auth --ignore-not-found --wait=true --timeout=300s
@@ -547,7 +547,7 @@ jobs:
           echo "KUBECONFIG=$PWD/kubeconfig-prd.yaml" >> "$GITHUB_ENV"
 
       - name: Repor a rede e os addons do cluster (Calico, DNS, armazenamento, métricas)
-        run: make cluster-addons MICROK8S="sudo -n /snap/bin/microk8s" KUBECTL="microk8s kubectl"
+        run: make cluster-addons
 
       - name: Remover o Keycloak de versões anteriores (namespace auth)
         run: kubectl delete namespace auth --ignore-not-found --wait=true --timeout=300s

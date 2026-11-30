@@ -1,6 +1,6 @@
 # Teste de arquitetura: confirma que a aplicação constrói e corre em x86_64 (o desenvolvimento é
-# feito em ARM). Numa máquina Ubuntu 24.04 x86_64 limpa, instala o MicroK8s, constrói as imagens,
-# sobe STG e PRD com o Makefile e confirma que respondem (testes de integração e login + CRUD em HTTPS).
+# feito em ARM). Numa máquina Ubuntu 24.04 x86_64 limpa, sobe STG e PRD com o Makefile, limpa tudo e
+# volta a subir PRD, sempre com um utilizador que só pertence aos grupos docker e microk8s (sem sudo).
 name: Teste x86
 
 on:
@@ -21,8 +21,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      # O runner não abre sessão nova depois de entrar no grupo microk8s: usa-se sudo (sem password)
-      MICROK8S: sudo microk8s
+      # Corre o make como o utilizador "prof", que não tem sudo: qualquer pedido de sudo faz falhar o teste
+      PROF: sudo -iu prof make -C /home/prof/ProjetoFinal
     steps:
       - uses: actions/checkout@v6
 
@@ -32,43 +32,44 @@ jobs:
             | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$(uname -m)" = x86_64 ]
 
-      - name: Instalar MicroK8s e Helm
+      - name: Preparar a máquina (uma única vez, com sudo)
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq psmisc python3-venv >/dev/null
           sudo snap install microk8s --classic --channel=1.33/stable
           sudo snap install helm --classic
           sudo microk8s status --wait-ready --timeout 600
+          echo "127.0.0.1 projeto-final.test" | sudo tee -a /etc/hosts
+          sudo useradd -m -s /bin/bash -G docker,microk8s prof
+          sudo cp -r "$GITHUB_WORKSPACE" /home/prof/ProjetoFinal
+          sudo chown -R prof:prof /home/prof/ProjetoFinal
 
-      - name: Construir as imagens (x86_64)
-        run: make build-stg MICROK8S="$MICROK8S"
-
-      - name: Subir STG
-        run: make run-stg MICROK8S="$MICROK8S"
-
-      - name: Testes de integração e smoke contra STG
-        run: make integration-stg MICROK8S="$MICROK8S"
-
-      - name: Subir PRD sozinho (sem STG nem observabilidade)
+      - name: run-prd sem requisitos indica o que correr
         run: |
-          make prepare-prd MICROK8S="$MICROK8S"
-          make stop-stg stop-infra MICROK8S="$MICROK8S"
-          make run-prd MICROK8S="$MICROK8S"
+          if $PROF run-prd > run-prd.log 2>&1; then cat run-prd.log; exit 1; fi
+          cat run-prd.log
+          grep -q 'make build-stg' run-prd.log
+
+      - name: STG (construir, subir, validar e promover)
+        run: |
+          $PROF build-stg
+          $PROF run-stg
+          $PROF test-stg
+
+      - name: PRD sozinho (sem STG nem observabilidade)
+        run: |
+          $PROF stop-stg stop-infra
+          $PROF run-prd
+          python3 scripts/demo.py --base-url https://projeto-final.test --insecure
           sudo microk8s kubectl get pods -A | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: PRD por HTTPS (login, criar, editar e apagar)
+      - name: make clean e PRD volta a subir
         run: |
-          echo "127.0.0.1 projeto-final.test" | sudo tee -a /etc/hosts
-          python3 scripts/demo.py --base-url https://projeto-final.test --insecure
-
-      - name: make clean (apaga tudo, incluindo a rede Calico) e PRD volta a subir
-        run: |
-          make clean MICROK8S="$MICROK8S"
+          $PROF clean
           echo "--- depois do make clean ---" | tee -a "$GITHUB_STEP_SUMMARY"
           sudo microk8s kubectl get all -A 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-          make build-prd MICROK8S="$MICROK8S"
-          make run-prd MICROK8S="$MICROK8S"
-          echo "127.0.0.1 projeto-final.test" | sudo tee -a /etc/hosts
+          $PROF build-prd
+          $PROF run-prd
           python3 scripts/demo.py --base-url https://projeto-final.test --insecure
 
       - name: Diagnóstico (só em caso de falha)

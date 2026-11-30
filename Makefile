@@ -26,10 +26,11 @@ INGRESS_NS      ?= ingress-nginx
 PRD_PORT        ?= 8443
 PRD_PORT_SUFFIX := :$(PRD_PORT)
 CLUSTER_HINT    := Criar o cluster: kind create cluster --name $(KIND_CLUSTER)
+dns_fallback     = true
 cluster_up       = kind get clusters 2>/dev/null | grep -qx $(KIND_CLUSTER) || { echo "✗ Cluster kind '$(KIND_CLUSTER)' não existe. $(CLUSTER_HINT)"; exit 1; };
 cluster_images   = $(DOCKER) exec $(KIND_CLUSTER)-control-plane ctr -n k8s.io images ls -q
 docker_containers = $(DOCKER) ps -a --format '{{.ID}} {{.Names}}' | grep -v ' $(KIND_CLUSTER)-control-plane$$' | cut -d' ' -f1
-load_image       = kind load docker-image $(1) --name $(KIND_CLUSTER)
+load_images      = kind load docker-image $(1) --name $(KIND_CLUSTER)
 unload_image     = $(DOCKER) exec $(KIND_CLUSTER)-control-plane ctr -n k8s.io images rm $(1)
 prune_images     = $(DOCKER) exec $(KIND_CLUSTER)-control-plane ctr -n k8s.io images prune --all
 # Namespaces do próprio cluster, que o make clean não apaga (no kind o armazenamento está em local-path-storage)
@@ -45,7 +46,6 @@ disable_ingress  = $(HELM) uninstall ingress-nginx -n $(INGRESS_NS) --wait; $(KU
 # O kind já traz DNS e armazenamento por omissão
 enable_addons    = true
 disable_addons   = true
-sudo_refresh     = true
 kill_ports       = { for p in $(1); do lsof -ti tcp:$$p | xargs kill; done; } >/dev/null 2>&1 || true
 else
 KUBECTL         ?= $(MICROK8S) kubectl
@@ -54,72 +54,21 @@ INGRESS_NS      ?= ingress
 PRD_PORT        ?= 443
 PRD_PORT_SUFFIX :=
 CLUSTER_HINT    := Ver o estado com: microk8s status --wait-ready
-cluster_up       = if ! snap list microk8s >/dev/null 2>&1; then echo "✗ MicroK8s não está instalado: sudo snap install microk8s --classic"; exit 1; fi; \
-                   st=$$($(MICROK8S) status --wait-ready --timeout 15 2>&1) || { \
-                     if echo "$$st" | grep -qi 'insufficient permissions'; then \
-                       echo "✗ O utilizador $$USER não acede ao MicroK8s sem sudo. Configurar uma única vez (README, secção 3.3):"; \
-                       echo "      sudo usermod -aG microk8s $$USER"; \
-                       echo "  e iniciar nova sessão (ou: newgrp microk8s)."; \
-                       exit 1; \
-                     fi; \
-                     echo "===== [K8S] MicroK8s parado: a arrancar (pode demorar 1-2 minutos) ====="; \
-                     $(MICROK8S) start; $(MICROK8S) status --wait-ready --timeout 300 >/dev/null; \
-                   };
-cluster_images   = $(MICROK8S) ctr image ls -q
+# Nenhum destes passos usa sudo: ver scripts/microk8s.sh ("microk8s enable/disable/ctr" pedem sudo por dentro)
+MK8S             := KUBECTL="$(KUBECTL)" DOCKER="$(DOCKER)" ./scripts/microk8s.sh
+cluster_up       = $(MK8S) up;
+cluster_images   = $(MK8S) images
 docker_containers = $(DOCKER) ps -qa
-load_image       = $(DOCKER) save $(1) | $(MICROK8S) ctr image import -
-unload_image     = $(MICROK8S) ctr image rm $(1)
-prune_images     = $(MICROK8S) ctr images prune --all
-# Apaga tudo, incluindo o kube-system (rede Calico); o run-stg/run-prd seguinte repõe o Calico (calico_restore)
-delete_all       = $(KUBECTL) delete all --all --all-namespaces
-CALICO_MANIFEST  ?= /var/snap/microk8s/current/args/cni-network/cni.yaml
-KUBELET_ARGS     ?= /var/snap/microk8s/current/args/kubelet
-calico_restore   = echo "! A rede do cluster (Calico) foi apagada (make clean): a repô-la a partir do MicroK8s"; \
-                   $(KUBECTL) apply -f $(CALICO_MANIFEST) >/dev/null || { \
-                     echo "✗ Não foi possível ler $(CALICO_MANIFEST). Repor à mão: sudo microk8s kubectl apply -f $(CALICO_MANIFEST)"; exit 1; }; \
-                   $(KUBECTL) rollout status daemonset/calico-node -n kube-system --timeout=300s
-enable_ingress   = $(MICROK8S) status -a ingress 2>/dev/null | grep -qx enabled && echo "  ✓ addon ingress já ativo" || $(MICROK8S) enable ingress
-disable_ingress  = $(MICROK8S) disable ingress
-# Desativa os addons que o projeto ativou; no kube-system fica só a rede do cluster (Calico), que faz parte do MicroK8s
-disable_addons   = $(sudo_rs_check); for a in metrics-server hostpath-storage:destroy-storage dns; do $(MICROK8S) disable $$a </dev/null; done
-kube_system_diag = echo "✗ O cluster não está saudável: $$d (kube-system) não ficou pronto. Diagnóstico:"; \
-                   $(KUBECTL) get nodes -o wide || true; \
-                   $(KUBECTL) get pods -n kube-system -o wide || true; \
-                   $(KUBECTL) describe pods -n kube-system -l k8s-app=kube-dns | sed -n '/^Events:/,$$p' || true; \
-                   $(KUBECTL) logs -n kube-system -l k8s-app=calico-node --tail=20 || true; \
-                   echo "  Verificar a hora da máquina (timedatectl) e o relatório completo do MicroK8s: microk8s inspect"
-calico_repair    = echo "! Rede do cluster (Calico) com credenciais inválidas: a reiniciar o calico-node para as renovar"; \
-                   $(KUBECTL) rollout restart daemonset/calico-node -n kube-system; \
-                   $(KUBECTL) rollout status daemonset/calico-node -n kube-system --timeout=300s; \
-                   $(KUBECTL) delete pods -n kube-system --field-selector=status.phase=Pending --wait=false || true
-calico_broken    = $(KUBECTL) get events -A --field-selector reason=FailedCreatePodSandBox -o jsonpath='{.items[*].message}' 2>/dev/null | grep 'calico.*nauthorized' >/dev/null
-wait_kube_system = SECONDS=0; reparado=0; \
-                   until $(KUBECTL) wait deployment/$$d -n kube-system --for=condition=Available --timeout=15s >/dev/null 2>&1; do \
-                     if [ $$reparado = 0 ] && $(calico_broken); then $(calico_repair); reparado=1; fi; \
-                     [ $$SECONDS -lt 600 ] || { $(kube_system_diag); exit 1; }; \
-                     echo "  a aguardar $$d ($$SECONDS s)"; \
-                   done; echo "  ✓ $$d pronto"
-# O sudo-rs (por omissão no Ubuntu 26.04) ignora o "sudo -E" de que o microk8s enable/disable depende:
-# os addons ficam configurados a meio (ex.: kubelet sem --cluster-domain, os pods não resolvem os serviços)
-sudo_rs_check    = if sudo --version 2>/dev/null | grep -qi sudo-rs; then \
-                     echo "✗ O sudo desta máquina é o sudo-rs, que ignora o 'sudo -E' usado pelo microk8s enable/disable."; \
-                     echo "  Usar o sudo clássico (uma única vez): sudo update-alternatives --set sudo /usr/bin/sudo.ws"; exit 1; fi
-enable_addons    = $(sudo_rs_check); \
-                   $(KUBECTL) get daemonset/calico-node -n kube-system >/dev/null 2>&1 || { $(calico_restore); }; \
-                   if $(KUBECTL) get daemonset/calico-node -n kube-system >/dev/null 2>&1; then \
-                     $(KUBECTL) rollout status daemonset/calico-node -n kube-system --timeout=300s >/dev/null 2>&1 || { $(calico_repair); }; \
-                     if $(calico_broken); then $(calico_repair); fi; \
-                   fi; \
-                   for a in dns hostpath-storage metrics-server; do \
-                     if [ $$a = dns ] && ! grep -q -- '^--cluster-domain=' $(KUBELET_ARGS) 2>/dev/null; then \
-                       echo "  ! addon dns incompleto (o kubelet não tem --cluster-domain: um enable anterior foi interrompido): a reativar"; \
-                       $(MICROK8S) disable dns </dev/null; $(MICROK8S) enable dns; \
-                     elif $(MICROK8S) status -a $$a 2>/dev/null | grep -qx enabled; then echo "  ✓ addon $$a já ativo"; \
-                     else echo "  a ativar o addon $$a (o MicroK8s pode pedir a password de sudo)"; \
-                       $(MICROK8S) enable $$a; fi; \
-                   done; \
-                   for d in coredns hostpath-provisioner; do $(wait_kube_system); done
-sudo_refresh     = case "$(KUBECTL)" in sudo*) sudo -v ;; esac
+load_images      = $(MK8S) load $(1)
+unload_image     = $(MK8S) rmi $(1)
+prune_images     = $(MK8S) prune
+# Apaga tudo, incluindo a rede (Calico) do kube-system; o run-stg/run-prd seguinte repõe-na, sem sudo
+delete_all       = $(MK8S) wipe
+enable_addons    = $(MK8S) addons
+disable_addons   = $(MK8S) remove-addons
+enable_ingress   = $(MK8S) ingress
+disable_ingress  = true
+dns_fallback     = $(MK8S) dns-fallback
 kill_ports       = fuser -k $(foreach p,$(1),$(p)/tcp) >/dev/null 2>&1 || true
 endif
 
@@ -247,6 +196,11 @@ helm_diag = echo "✗ O deploy em $(1) não ficou pronto em $(HELM_TIMEOUT). Dia
 
 image = $(IMAGE_REPO)/$(1):$(2)
 
+# Requisitos verificados ANTES de tocar no cluster: falha logo e diz o que correr
+missing_images = for svc in $(SERVICES); do $(DOCKER) image inspect $(IMAGE_REPO)/$$svc:$(1) >/dev/null 2>&1 || { echo "  ✗ falta a imagem $$svc:$(1)"; falta=1; }; done
+# DNS indicado nos pods só quando o kubelet o perdeu (ver dns_fallback em scripts/microk8s.sh)
+set_dns = ip=$$($(dns_fallback)); dns=(); if [ -n "$$ip" ]; then echo "  (o kubelet não tem DNS configurado: os pods recebem-no diretamente, $$ip)"; dns=(--set dns.nameserver=$$ip); fi
+
 
 ns_gone = for ns in $(1); do \
 		[ "$$($(KUBECTL) get namespace $$ns -o jsonpath='{.status.phase}' 2>/dev/null)" = Terminating ] || continue; \
@@ -269,6 +223,7 @@ ns_delete = $(KUBECTL) delete namespace $(1) --ignore-not-found --wait=false; $(
 	build-dev run-dev test-dev demo-dev token-dev info-dev logs-dev stop-dev clean-dev \
 	build-stg run-stg test-stg integration-stg prepare-prd demo-stg forward-stg info-stg stop-stg clean-stg \
 	build-prd push-prd run-prd forward-prd status-prd info-prd stop-prd clean-prd \
+	require-stg require-prd pull-prd \
 	kubeconfig cluster-addons run-infra forward-infra stop-infra clean-infra \
 	security security-deps security-images sonar sonar-up sonar-down clean-sonar \
 	lint zip clean
@@ -279,9 +234,9 @@ ns_delete = $(KUBECTL) delete namespace $(1) --ignore-not-found --wait=false; $(
 
 help: ## Lista todos os comandos disponíveis
 	@echo ""
-	@echo "Fluxo:  build-dev → run-dev → test-dev   |   build-stg → run-stg → test-stg   |   build-prd → run-prd"
-	@echo "        (cada ambiente sobe sozinho; PRD não precisa de STG nem da observabilidade."
-	@echo "         Promoção opcional: make test-stg passa as imagens validadas em STG para PRD, sem novo build)"
+	@echo "Fluxo:  build-dev → run-dev → test-dev   |   build-stg → run-stg → test-stg → run-prd"
+	@echo "        (PRD usa as imagens validadas em STG, mas não precisa de STG a correr: make stop-stg stop-infra."
+	@echo "         Sem STG: make build-prd ou make pull-prd, e make run-prd)"
 	@echo "        Build e segurança (make security) só precisam do Docker, sem nenhum ambiente em cima."
 	@echo ""
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -307,13 +262,11 @@ check: ## Verifica pré-requisitos e permissões da máquina (correr antes do pr
 	need helm "sudo snap install helm --classic"; \
 	if [ "$(CLUSTER)" = microk8s ]; then \
 		need fuser "sudo apt install psmisc"; \
-		if sudo --version 2>/dev/null | grep -qi sudo-rs; then echo "  ✗ sudo-rs (Ubuntu 26.04) não é compatível com o microk8s enable/disable — sudo update-alternatives --set sudo /usr/bin/sudo.ws"; ok=0; \
-		else echo "  ✓ sudo compatível com o MicroK8s"; fi; \
 		if snap list microk8s >/dev/null 2>&1; then echo "  ✓ MicroK8s instalado"; \
 		else echo "  ✗ MicroK8s em falta — sudo snap install microk8s --classic"; ok=0; fi; \
-		if $(MICROK8S) status >/dev/null 2>&1; then echo "  ✓ MicroK8s acessível sem sudo"; \
-		elif $(MICROK8S) status 2>&1 | grep -qi 'insufficient permissions'; then echo "  ✗ o utilizador $$USER não acede ao MicroK8s — sudo usermod -aG microk8s $$USER e voltar a iniciar sessão"; ok=0; \
-		else echo "  ! MicroK8s parado — os comandos make arrancam-no (microk8s start)"; fi; \
+		if [ ! -r /var/snap/microk8s/current/args/kubelet ]; then echo "  ✗ o utilizador $$USER não acede ao MicroK8s — sudo usermod -aG microk8s $$USER e voltar a iniciar sessão"; ok=0; \
+		elif $(KUBECTL) get --raw=/readyz >/dev/null 2>&1; then echo "  ✓ MicroK8s a correr e acessível sem sudo"; \
+		else echo "  ! MicroK8s parado — o make arranca-o (sudo microk8s start, com explicação no ecrã)"; fi; \
 	else need kind "https://kind.sigs.k8s.io/"; need kubectl "https://kubernetes.io/docs/tasks/tools/"; fi; \
 	if [ -r /proc/meminfo ]; then \
 		mem=$$(awk '/MemTotal/ {printf "%d", $$2/1024/1024 + 0.5}' /proc/meminfo); \
@@ -548,7 +501,9 @@ run-infra: cluster-addons ## [STG] Aplica a observabilidade de STG (Prometheus e
 		echo "===== [K8S] Configuração do Prometheus alterada: a reiniciar para a carregar ====="; \
 		$(KUBECTL) rollout restart deployment/prometheus -n $(NAMESPACE_OBS); \
 	fi
-	@echo "===== [K8S] A aguardar que fiquem prontos ====="
+	@$(set_dns); if [ -n "$$ip" ]; then for d in prometheus grafana; do \
+		$(KUBECTL) patch deployment/$$d -n $(NAMESPACE_OBS) --type=merge -p "{\"spec\":{\"template\":{\"spec\":{\"dnsPolicy\":\"None\",\"dnsConfig\":{\"nameservers\":[\"$$ip\"],\"searches\":[\"$(NAMESPACE_OBS).svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[{\"name\":\"ndots\",\"value\":\"5\"}]}}}}}" >/dev/null; done; fi
+	@echo "===== [K8S] A aguardar que fiquem prontos (até 5 min cada; a 1.ª vez descarrega as imagens) ====="
 	@$(call rollout,prometheus,$(NAMESPACE_OBS),300s)
 	@$(call rollout,grafana,$(NAMESPACE_OBS),300s)
 
@@ -559,7 +514,6 @@ forward-infra: ## [K8S] Port-forward de Grafana e Prometheus (observabilidade de
 	@echo "  Prometheus                http://localhost:$(OBS_PROMETHEUS_PORT)      sem login"
 	@echo "  Ctrl+C para sair."
 	@echo ""
-	@$(sudo_refresh)
 	@$(call kill_ports,$(OBS_PORTS)); \
 	trap '$(call kill_ports,$(OBS_PORTS))' EXIT INT TERM; \
 	$(call forward,$(NAMESPACE_OBS),grafana,$(OBS_GRAFANA_PORT),3000) \
@@ -567,13 +521,13 @@ forward-infra: ## [K8S] Port-forward de Grafana e Prometheus (observabilidade de
 	wait
 
 stop-infra: ## [STG] Remove a observabilidade de STG (Prometheus e Grafana) para libertar memória; PRD não precisa dela
-	-@$(MAKE) --no-print-directory kubeconfig
+	@$(MAKE) --no-print-directory kubeconfig
 	-@$(call ns_delete,$(NAMESPACE_OBS))
 	@$(call kill_ports,$(OBS_PORTS))
 
 clean-infra: ## [K8S] Remove a monitorização, o Ingress controller, o RBAC de cluster, as imagens de terceiros e os addons ativados pelo projeto
 	@echo "===== [CLEAN K8S] Namespace $(NAMESPACE_OBS) (inclui PVCs) e Keycloak de versões anteriores ====="
-	-@$(MAKE) --no-print-directory kubeconfig
+	@$(MAKE) --no-print-directory kubeconfig
 	-@$(call ns_delete,$(NAMESPACE_OBS) $(NAMESPACE_LEGACY_AUTH))
 	@echo "===== [CLEAN K8S] Recursos de cluster do Prometheus ====="
 	-$(KUBECTL) delete clusterrolebinding prometheus-scraper --ignore-not-found
@@ -584,7 +538,7 @@ clean-infra: ## [K8S] Remove a monitorização, o Ingress controller, o RBAC de 
 	-@for img in $$($(cluster_images) 2>/dev/null | grep -E '$(THIRD_PARTY_RE)' | grep -v '^sha256:'); do \
 		$(call unload_image,$$img) >/dev/null 2>&1 && echo "  removida $$img" || true; \
 	done
-	@echo "===== [CLEAN K8S] Addons ativados pelo projeto (métricas, armazenamento, DNS) ====="
+	@echo "===== [CLEAN K8S] Componentes instalados pelo projeto (Ingress, métricas, armazenamento, DNS) ====="
 	-$(disable_addons)
 
 # ════════════════════════════════════════════════════════════════════
@@ -598,25 +552,27 @@ build-stg: ## [STG] Constrói as imagens de STG (com os pacotes de PRD) — só 
 	@$(MAKE) --no-print-directory $(STAMP_STG)
 	@for svc in $(SERVICES); do \
 		echo "===== [STG] A construir $(IMAGE_REPO)/$$svc:$(STG_TAG) ====="; \
-		$(DOCKER) build -t $(IMAGE_REPO)/$$svc:$(STG_TAG) ./$$svc; \
+		$(DOCKER) build -t $(IMAGE_REPO)/$$svc:$(STG_TAG) ./$$svc || { echo "✗ Falhou a construção de $$svc"; exit 1; }; \
 	done
 	helm lint ./helm -f ./helm/values-staging.yaml
 	@echo "===== [STG] Build concluído ✅  (seguinte: make run-stg) ====="
 
-run-stg: run-infra ## [STG] Carrega as imagens no cluster e faz o deploy em Staging (Helm)
+require-stg:
+	@falta=0; $(call missing_images,$(STG_TAG)); \
+	if [ $$falta = 1 ]; then echo "✗ STG ainda não pode arrancar. Executar primeiro:"; echo "      make build-stg"; exit 1; fi
+
+run-stg: require-stg run-infra ## [STG] Carrega as imagens no cluster e faz o deploy em Staging (requer: make build-stg)
 	@echo "===== [STG] A carregar as imagens no cluster ($(CLUSTER)) ====="
-	@for svc in $(SERVICES); do \
-		$(DOCKER) image inspect $(IMAGE_REPO)/$$svc:$(STG_TAG) >/dev/null 2>&1 || { echo "✗ Falta a imagem $$svc:$(STG_TAG): make build-stg"; exit 1; }; \
-		$(call load_image,$(IMAGE_REPO)/$$svc:$(STG_TAG)); \
-	done
+	@$(call load_images,$(foreach s,$(SERVICES),$(IMAGE_REPO)/$(s):$(STG_TAG)))
 	@echo "===== [STG] Deploy via Helm ====="
 	@$(call ns_gone,$(NAMESPACE_STG))
 	@$(call helm_unstick,$(NAMESPACE_STG))
-	$(HELM) upgrade --install $(RELEASE) ./helm \
+	@echo "  (até $(HELM_TIMEOUT); normalmente 1-2 min)"
+	@$(set_dns); set -x; $(HELM) upgrade --install $(RELEASE) ./helm "$${dns[@]}" \
 		-n $(NAMESPACE_STG) --create-namespace \
 		-f ./helm/values-staging.yaml \
 		--set image.tag=$(STG_TAG) \
-		--wait --timeout $(HELM_TIMEOUT) || { $(call helm_diag,$(NAMESPACE_STG)); exit 1; }
+		--wait --timeout $(HELM_TIMEOUT) || { { set +x; } 2>/dev/null; $(call helm_diag,$(NAMESPACE_STG)); exit 1; }
 	$(KUBECTL) get pods,svc -n $(NAMESPACE_STG)
 	@$(MAKE) --no-print-directory info-stg
 
@@ -635,7 +591,6 @@ test-stg: integration-stg ## [STG] Testes de integração e smoke; se passarem, 
 
 integration-stg: $(STAMP_STG) ## [STG] Apenas os testes de integração e smoke contra Staging (sem preparar PRD)
 	@echo "===== [STG] A abrir port-forwards e a executar os testes ====="
-	@$(sudo_refresh)
 	@$(call kill_ports,$(STG_PORTS)); \
 	trap '$(call kill_ports,$(STG_PORTS))' EXIT; \
 	$(call forward,$(NAMESPACE_STG),service-users,$(STG_USERS_PORT),8002) \
@@ -656,7 +611,6 @@ prepare-prd: ## [STG→PRD] Promove as imagens validadas em STG para PRD (docker
 	@echo "===== [STG] ✅ Imagens promovidas. STG já não é necessário: make stop-stg stop-infra (liberta memória) e make run-prd ====="
 
 demo-stg: ## [STG] Cria, edita e apaga um utilizador e uma encomenda em Staging
-	@$(sudo_refresh)
 	@$(call kill_ports,$(STG_PORTS)); \
 	trap '$(call kill_ports,$(STG_PORTS))' EXIT; \
 	$(call forward,$(NAMESPACE_STG),service-users,$(STG_USERS_PORT),8002) \
@@ -674,7 +628,6 @@ forward-stg: ## [STG] Port-forward do site e das APIs de Staging (uso manual)
 	@echo "  Token (login)               $(STG_USERS_URL)$(TOKEN_PATH)"
 	@echo "  Ctrl+C para sair."
 	@echo ""
-	@$(sudo_refresh)
 	@$(call kill_ports,$(STG_PORTS)); \
 	trap '$(call kill_ports,$(STG_PORTS))' EXIT INT TERM; \
 	$(call forward,$(NAMESPACE_STG),web,$(STG_WEB_PORT),8080) \
@@ -683,12 +636,12 @@ forward-stg: ## [STG] Port-forward do site e das APIs de Staging (uso manual)
 	wait
 
 stop-stg: ## [STG] Remove a release de Staging (mantém namespace, imagens e infraestrutura)
-	-@$(MAKE) --no-print-directory kubeconfig
+	@$(MAKE) --no-print-directory kubeconfig
 	-$(HELM) uninstall $(RELEASE) -n $(NAMESPACE_STG) --wait
 
 clean-stg: ## [STG] Limpeza completa de STG (lógica das aulas): release, namespace, PVs órfãos, imagens e cache Docker
 	@echo "===== [CLEAN STG] Parar e remover a aplicação (Helm) ====="
-	-@$(MAKE) --no-print-directory kubeconfig
+	@$(MAKE) --no-print-directory kubeconfig
 	-$(HELM) uninstall $(RELEASE) -n $(NAMESPACE_STG) --wait
 	@echo "===== [CLEAN STG] Namespace $(NAMESPACE_STG): pods, services, volumes (PVC), secrets, network policies ====="
 	-@$(call ns_delete,$(NAMESPACE_STG))
@@ -717,20 +670,32 @@ push-prd: ## [PRD] (opcional) Publica no registry as imagens promovidas por STG 
 build-prd: ## [PRD] Constrói as imagens de PRD diretamente (sem STG) — só Docker, não precisa do cluster
 	@for svc in $(SERVICES); do \
 		echo "===== [PRD] A construir $(IMAGE_REPO)/$$svc:$(PRD_TAG) ====="; \
-		$(DOCKER) build -t $(IMAGE_REPO)/$$svc:$(PRD_TAG) ./$$svc; \
+		$(DOCKER) build -t $(IMAGE_REPO)/$$svc:$(PRD_TAG) ./$$svc || { echo "✗ Falhou a construção de $$svc"; exit 1; }; \
 	done
 	helm lint ./helm -f ./helm/values-production.yaml
 	@echo "===== [PRD] Build concluído ✅  (seguinte: make run-prd; opcional: make push-prd) ====="
 
-run-prd: cluster-addons ## [PRD] Sobe Produção sozinha (Ingress HTTPS + aplicação); não precisa de STG nem da observabilidade
-	@echo "===== [PRD] Imagens $(PRD_TAG) (locais: make build-prd ou make test-stg; senão, pull do registry) ====="
+pull-prd: ## [PRD] Descarrega as imagens de PRD do registry (alternativa a construí-las nesta máquina)
 	@for svc in $(SERVICES); do \
-		img=$(IMAGE_REPO)/$$svc:$(PRD_TAG); \
-		if $(DOCKER) image inspect $$img >/dev/null 2>&1; then echo "  ✓ $$img (local)"; \
-		else echo "  $$img não existe localmente: a fazer pull do registry"; \
-			$(DOCKER) pull $$img || { echo "✗ Não foi possível obter $$img. Construir com make build-prd, ou publicar antes com make push-prd (docker login ghcr.io)"; exit 1; }; \
-		fi; \
+		$(DOCKER) pull $(IMAGE_REPO)/$$svc:$(PRD_TAG) || { echo "✗ Não foi possível descarregar $$svc:$(PRD_TAG) (docker login ghcr.io, ou publicar antes com make push-prd)"; exit 1; }; \
 	done
+
+require-prd:
+	@echo "===== [PRD] Requisitos ====="
+	@falta=0; $(call missing_images,$(PRD_TAG)); \
+	if [ $$falta = 1 ]; then \
+		echo "✗ PRD ainda não pode arrancar. Executar primeiro, por esta ordem:"; \
+		echo "      make build-stg      constrói as imagens"; \
+		echo "      make run-stg        sobe STG"; \
+		echo "      make test-stg       valida STG e promove as imagens para PRD"; \
+		echo "      make stop-stg stop-infra   (opcional) liberta a memória de STG: PRD não precisa dele a correr"; \
+		echo "      make run-prd"; \
+		echo "  Sem STG:  make build-prd (constrói só as imagens de PRD)  ou  make pull-prd (descarrega-as do registry), e make run-prd"; \
+		exit 1; \
+	fi; \
+	echo "  ✓ imagens $(PRD_TAG) presentes"
+
+run-prd: require-prd cluster-addons ## [PRD] Sobe Produção (requer as imagens: make build-stg run-stg test-stg, ou make build-prd / pull-prd)
 	@for ns in $(NAMESPACE_STG) $(NAMESPACE_OBS); do \
 		if $(KUBECTL) get pods -n $$ns --no-headers 2>/dev/null | grep -q .; then \
 			echo "! O namespace $$ns tem pods a ocupar memória e PRD não precisa deles: make stop-stg stop-infra"; \
@@ -753,17 +718,18 @@ run-prd: cluster-addons ## [PRD] Sobe Produção sozinha (Ingress HTTPS + aplica
 		--cert=$(CERT_DIR)/tls.crt --key=$(CERT_DIR)/tls.key \
 		--dry-run=client -o yaml | $(KUBECTL) apply -f -
 	@echo "===== [PRD] A carregar as imagens no cluster ($(CLUSTER)) ====="
-	@for svc in $(SERVICES); do $(call load_image,$(IMAGE_REPO)/$$svc:$(PRD_TAG)); done
+	@$(call load_images,$(foreach s,$(SERVICES),$(IMAGE_REPO)/$(s):$(PRD_TAG)))
 	@echo "===== [PRD] Start via Helm ====="
 	@$(call helm_unstick,$(NAMESPACE_PRD))
-	$(HELM) upgrade --install $(RELEASE) ./helm \
+	@echo "  (até $(HELM_TIMEOUT); normalmente 1-2 min)"
+	@$(set_dns); set -x; $(HELM) upgrade --install $(RELEASE) ./helm "$${dns[@]}" \
 		-n $(NAMESPACE_PRD) --create-namespace \
 		-f ./helm/values-production.yaml \
 		--set image.tag=$(PRD_TAG) \
 		--set ingress.host=$(PRD_HOST) \
 		--set ingress.className=$(INGRESS_CLASS) \
 		--set ingress.controllerNamespace=$(INGRESS_NS) \
-		--wait --timeout $(HELM_TIMEOUT) || { $(call helm_diag,$(NAMESPACE_PRD)); exit 1; }
+		--wait --timeout $(HELM_TIMEOUT) || { { set +x; } 2>/dev/null; $(call helm_diag,$(NAMESPACE_PRD)); exit 1; }
 ifeq ($(CLUSTER),kind)
 	@echo "  (kind: o Ingress só fica acessível com make forward-prd; verificação por HTTPS saltada)"
 else
@@ -784,6 +750,14 @@ else
 	$(KUBECTL) logs -n $(INGRESS_NS) -l name=nginx-ingress-microk8s --tail=30 || true; \
 	exit 1
 endif
+	@if ! grep -qE '[[:space:]]$(PRD_HOST)([[:space:]]|$$)' /etc/hosts; then \
+		echo "===== [PRD] Nome $(PRD_HOST) ====="; \
+		echo "  Comando:  echo '127.0.0.1 $(PRD_HOST)' | sudo tee -a /etc/hosts"; \
+		echo "  Porquê:   não há DNS público para $(PRD_HOST); só o root pode escrever no /etc/hosts. Só acontece uma vez."; \
+		if [ -t 0 ] || sudo -n true 2>/dev/null; then \
+			echo '127.0.0.1 $(PRD_HOST)' | sudo tee -a /etc/hosts >/dev/null && echo "  ✓ adicionado" || echo "  ! não adicionado: PRD está a correr, mas o nome só abre no browser depois deste comando"; \
+		else echo "  ! sem terminal para pedir a password: PRD está a correr, mas o nome só abre no browser depois deste comando"; fi; \
+	fi
 	@$(MAKE) --no-print-directory status-prd info-prd
 
 status-prd: ## [PRD] Estado dos workloads (health-checks do Kubernetes, HPA, Ingress)
@@ -796,10 +770,8 @@ info-prd: ## [PRD] Mostra como aceder a Produção
 	@echo "  API            $(PRD_URL)/users  ·  $(PRD_URL)/orders"
 	@echo "  Token (login)  $(PRD_URL)$(TOKEN_PATH)"
 	@echo ""
-	@echo "  1) O host tem de resolver para a máquina do cluster (só uma vez):"
-	@echo "       echo '127.0.0.1 $(PRD_HOST)' | sudo tee -a /etc/hosts"
 ifeq ($(CLUSTER),kind)
-	@echo "  2) Cluster kind: deixar a correr noutro terminal   make forward-prd"
+	@echo "  Cluster kind: deixar a correr noutro terminal   make forward-prd"
 endif
 	@echo "  Certificado self-signed: o browser mostra um aviso na primeira visita."
 	@echo "  Como usar: README, secções 4.3 e 6."
@@ -811,7 +783,6 @@ ifeq ($(CLUSTER),kind)
 	@echo "===== [PRD] Acesso HTTPS ativo: $(PRD_URL)/ ====="
 	@echo "  Ctrl+C para sair."
 	@echo ""
-	@$(sudo_refresh)
 	@$(call kill_ports,$(PRD_PORT)); \
 	trap '$(call kill_ports,$(PRD_PORT))' EXIT INT TERM; \
 	$(call forward,$(INGRESS_NS),ingress-nginx-controller,$(PRD_PORT),443) \
@@ -821,12 +792,12 @@ else
 endif
 
 stop-prd: ## [PRD] Remove a release de Produção (mantém namespace, imagens e infraestrutura)
-	-@$(MAKE) --no-print-directory kubeconfig
+	@$(MAKE) --no-print-directory kubeconfig
 	-$(HELM) uninstall $(RELEASE) -n $(NAMESPACE_PRD) --wait
 
 clean-prd: ## [PRD] Limpeza completa de PRD (lógica das aulas): release, namespace, PVs órfãos, Ingress, TLS, imagens, /etc/hosts
 	@echo "===== [CLEAN PRD] Parar e remover a aplicação (Helm) ====="
-	-@$(MAKE) --no-print-directory kubeconfig
+	@$(MAKE) --no-print-directory kubeconfig
 	-$(HELM) uninstall $(RELEASE) -n $(NAMESPACE_PRD) --wait
 	@echo "===== [CLEAN PRD] Namespace $(NAMESPACE_PRD): pods, services, volumes (PVC), secrets, Ingress, HPA ====="
 	-@$(call ns_delete,$(NAMESPACE_PRD))
@@ -842,7 +813,11 @@ clean-prd: ## [PRD] Limpeza completa de PRD (lógica das aulas): release, namesp
 	rm -rf $(CERT_DIR)
 	@echo "===== [CLEAN PRD] Entrada $(PRD_HOST) no /etc/hosts e port-forwards ====="
 	-@if grep -qE '[[:space:]]$(PRD_HOST)([[:space:]]|$$)' /etc/hosts; then \
-		sudo sed -i.bak -E '/[[:space:]]$(PRD_HOST)([[:space:]]|$$)/d' /etc/hosts && sudo rm -f /etc/hosts.bak && echo "  removida"; \
+		echo "  Comando:  sudo sed (apaga a linha $(PRD_HOST) do /etc/hosts)"; \
+		echo "  Porquê:   o make run-prd acrescentou-a, e só o root pode escrever no /etc/hosts"; \
+		if [ -t 0 ] || sudo -n true 2>/dev/null; then \
+			sudo sh -c "sed -i.bak -E '/[[:space:]]$(PRD_HOST)([[:space:]]|\$$)/d' /etc/hosts && rm -f /etc/hosts.bak" && echo "  removida" || echo "  ! não removida: a linha continua no /etc/hosts (inofensiva)"; \
+		else echo "  ! sem terminal para pedir a password: a linha continua no /etc/hosts (inofensiva)"; fi; \
 	else echo "  não existe"; fi
 	@$(call kill_ports,$(PRD_PORT))
 	$(call k8s_state,$(NAMESPACE_PRD))
@@ -862,7 +837,7 @@ zip: ## Gera ProjetoFinal.zip para entrega (só ficheiros do Git; pasta ProjetoF
 	git archive --format=zip --prefix=ProjetoFinal/ -o ProjetoFinal.zip HEAD
 	@echo "===== ProjetoFinal.zip criado ✅  ($$(du -h ProjetoFinal.zip | cut -f1)) — primeiro nível: ProjetoFinal/ ====="
 
-clean: clean-prd clean-stg clean-infra clean-dev clean-sonar ## Limpa TUDO: PRD, STG, infraestrutura do cluster, DEV e SonarQube
+clean: kubeconfig clean-prd clean-stg clean-infra clean-dev clean-sonar ## Limpa TUDO: PRD, STG, infraestrutura do cluster, DEV e SonarQube
 	@echo "===== [CLEAN K8S] Tudo o que resta em todos os namespaces (kubectl delete all --all --all-namespaces) ====="
 	-$(delete_all)
 	@echo "===== [CLEAN K8S] Imagens do cluster que já não estão em uso ====="
@@ -875,9 +850,9 @@ clean: clean-prd clean-stg clean-infra clean-dev clean-sonar ## Limpa TUDO: PRD,
 	@echo "           PVCs, Secrets, Ingress e Ingress controller, ClusterRole/Binding,"
 	@echo "           imagens do projeto e de terceiros, restantes recursos de todos os namespaces"
 	@echo "           (kubectl delete all --all --all-namespaces, incluindo a rede Calico do kube-system),"
-	@echo "           imagens sem uso (ctr images prune --all) e addons ativados (dns, hostpath-storage, metrics-server, ingress)."
+	@echo "           imagens sem uso (ctr images prune --all) e componentes instalados (DNS, armazenamento, métricas, Ingress)."
 	@echo "           O make run-stg / run-prd seguinte repõe a rede do cluster (Calico) automaticamente."
 	@echo "  Docker:  todos os contentores parados; imagens, volumes, redes e cache de build removidos"
 	@echo "           (docker system prune -af --volumes, volume/network/builder prune)."
-	@echo "  Local:   $(VENV_DIR), $(CERT_DIR), ficheiros kubeconfig-*.yaml, caches, *.db, port-forwards e a entrada no /etc/hosts."
+	@echo "  Local:   $(VENV_DIR), $(CERT_DIR), ficheiros kubeconfig-*.yaml, caches, *.db e port-forwards."
 	@echo "  (O cluster $(CLUSTER) continua instalado.)"
