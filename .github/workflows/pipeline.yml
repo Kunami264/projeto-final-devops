@@ -374,6 +374,14 @@ jobs:
             --from-literal=GF_SECURITY_ADMIN_PASSWORD="${{ secrets.GRAFANA_ADMIN_PASSWORD_STG }}" \
             --dry-run=client -o yaml | kubectl apply -f -
 
+          # Se o kubelet não tiver o DNS do cluster, o Grafana não encontra o Prometheus (como no Makefile)
+          dns_ip=$(KUBECTL="microk8s kubectl" bash scripts/microk8s.sh dns-fallback)
+          if [ -n "$dns_ip" ]; then
+            for d in prometheus grafana; do
+              kubectl -n observability patch "deployment/$d" --type=merge -p "{\"spec\":{\"template\":{\"spec\":{\"dnsPolicy\":\"None\",\"dnsConfig\":{\"nameservers\":[\"$dns_ip\"],\"searches\":[\"observability.svc.cluster.local\",\"svc.cluster.local\",\"cluster.local\"],\"options\":[{\"name\":\"ndots\",\"value\":\"5\"}]}}}}}"
+            done
+          fi
+
           kubectl -n observability rollout status deployment/prometheus --timeout=90s
           kubectl -n observability rollout status deployment/grafana --timeout=90s
 
@@ -390,6 +398,13 @@ jobs:
           extra=()
           if [ -n "${AUTH_JWT_SECRET:-}" ]; then extra+=(--set-string "auth.jwtSecret=$AUTH_JWT_SECRET"); fi
           if [ -n "${AUTH_ADMIN_PASSWORD:-}" ]; then extra+=(--set-string "auth.adminPassword=$AUTH_ADMIN_PASSWORD"); fi
+
+          # Se o kubelet não tiver o DNS do cluster, os pods recebem-no diretamente (como no Makefile)
+          dns_ip=$(KUBECTL="microk8s kubectl" bash scripts/microk8s.sh dns-fallback)
+          if [ -n "$dns_ip" ]; then
+            echo "O kubelet não tem DNS configurado: os pods recebem-no diretamente ($dns_ip)."
+            extra+=(--set-string "dns.nameserver=$dns_ip")
+          fi
 
           if helm status projeto-final -n staging >/dev/null 2>&1 && \
              ! helm history projeto-final -n staging 2>/dev/null | grep -qw deployed; then
@@ -569,6 +584,13 @@ jobs:
           extra=()
           if [ -n "${AUTH_JWT_SECRET:-}" ]; then extra+=(--set-string "auth.jwtSecret=$AUTH_JWT_SECRET"); fi
           if [ -n "${AUTH_ADMIN_PASSWORD:-}" ]; then extra+=(--set-string "auth.adminPassword=$AUTH_ADMIN_PASSWORD"); fi
+
+          # Se o kubelet não tiver o DNS do cluster, os pods recebem-no diretamente (como no Makefile)
+          dns_ip=$(KUBECTL="microk8s kubectl" bash scripts/microk8s.sh dns-fallback)
+          if [ -n "$dns_ip" ]; then
+            echo "O kubelet não tem DNS configurado: os pods recebem-no diretamente ($dns_ip)."
+            extra+=(--set-string "dns.nameserver=$dns_ip")
+          fi
 
           if helm status projeto-final -n production >/dev/null 2>&1 && \
              ! helm history projeto-final -n production 2>/dev/null | grep -qw deployed; then
