@@ -26,8 +26,10 @@ serviceOrders:
 
 ingress:
   enabled: true
-  className: public
-  host: projeto-final.test
+  className: projeto-final
+  host: projeto-final.localhost
+  # Aceita também pedidos pelo IP da máquina (clientes de fora, sem DNS nem /etc/hosts)
+  anyHost: true
   tls:
     enabled: true
     secretName: projeto-final-tls

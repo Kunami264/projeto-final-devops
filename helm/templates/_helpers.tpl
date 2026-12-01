@@ -12,3 +12,19 @@ environment: {{ .Values.environment }}
 {{- define "projeto-final.serviceFQDN" -}}
 {{- printf "%s.%s.svc.cluster.local" .name .context.Release.Namespace -}}
 {{- end -}}
+
+{{/* DNS indicado diretamente nos pods, só quando o kubelet não o tem (dns.nameserver) */}}
+{{- define "projeto-final.dns" -}}
+{{- if .Values.dns.nameserver }}
+dnsPolicy: None
+dnsConfig:
+  nameservers: [{{ .Values.dns.nameserver | quote }}]
+  searches:
+    - {{ .Release.Namespace }}.svc.cluster.local
+    - svc.cluster.local
+    - cluster.local
+  options:
+    - name: ndots
+      value: "5"
+{{- end }}
+{{- end -}}

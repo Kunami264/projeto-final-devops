@@ -16,6 +16,9 @@ spec:
       labels:
         app: web
     spec:
+      {{- with include "projeto-final.dns" . }}
+      {{- . | trim | nindent 6 }}
+      {{- end }}
       imagePullSecrets:
         - name: {{ .Values.image.pullSecretName }}
       containers:

@@ -35,8 +35,11 @@ spec:
       secretName: {{ .Values.ingress.tls.secretName | quote }}
   {{- end }}
   rules:
-    - host: {{ .Values.ingress.host | quote }}
-      http:
+    {{- $hosts := list .Values.ingress.host }}
+    {{- if .Values.ingress.anyHost }}{{ $hosts = append $hosts "" }}{{ end }}
+    {{- range $hosts }}
+    - {{ if . }}host: {{ . | quote }}
+      {{ end }}http:
         paths:
           - path: /users
             pathType: Prefix
@@ -66,4 +69,5 @@ spec:
                 name: web
                 port:
                   number: 8080
+    {{- end }}
 {{- end }}

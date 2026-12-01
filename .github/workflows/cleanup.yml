@@ -6,10 +6,6 @@ on:
       confirmar:
         description: 'Escreve "limpar" para confirmar a destruição de todos os ambientes'
         required: true
-      parar_microk8s:
-        description: "Parar o MicroK8s no fim"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -34,11 +30,7 @@ jobs:
           echo "KUBECONFIG=$PWD/kubeconfig-clean.yaml" >> "$GITHUB_ENV"
 
       - name: Limpar todos os ambientes
-        run: make clean MICROK8S="sudo -n /snap/bin/microk8s" KUBECTL="microk8s kubectl"
-
-      - name: Parar o MicroK8s
-        if: inputs.parar_microk8s
-        run: sudo snap stop microk8s || true
+        run: make clean
 
       - name: Remover ficheiro sensível do disco do runner
         if: always()

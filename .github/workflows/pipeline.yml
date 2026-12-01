@@ -250,7 +250,7 @@ jobs:
             echo "COMPOSE=docker-compose" >> "$GITHUB_ENV"
           else
             echo "Docker Compose não encontrado para o utilizador '$(whoami)' (HOME=$HOME) na máquina '$(hostname)'."
-            echo "Instalar o plugin para todos os utilizadores: sudo apt-get install docker-compose-plugin"
+            echo "Instalar o plugin para todos os utilizadores (README, secção 3.2)"
             exit 1
           fi
 
@@ -306,12 +306,8 @@ jobs:
       - name: Garantir que o MicroK8s está operacional
         run: |
           set -euo pipefail
-          if ! microk8s status --wait-ready --timeout 5 >/dev/null 2>&1; then
-            echo "MicroK8s não está a responder — a reativar o snap..."
-            sudo snap start microk8s || true
-            sleep 5
-            microk8s start
-          fi
+          # Não arranca o MicroK8s (exige administrador): se estiver parado, falha aqui com a explicação
+          KUBECTL="microk8s kubectl" bash scripts/microk8s.sh up
           microk8s status --wait-ready --timeout 120
 
           echo "A confirmar que o API server responde a pedidos reais..."
@@ -350,7 +346,7 @@ jobs:
 
       # Depois de um make clean o cluster fica sem rede (Calico), DNS e armazenamento: os PVCs ficavam Pending
       - name: Repor a rede e os addons do cluster (Calico, DNS, armazenamento, métricas)
-        run: make cluster-addons MICROK8S="sudo -n /snap/bin/microk8s" KUBECTL="microk8s kubectl"
+        run: make cluster-addons
 
       - name: Remover o Keycloak de versões anteriores (namespace auth)
         run: kubectl delete namespace auth --ignore-not-found --wait=true --timeout=300s
@@ -419,10 +415,10 @@ jobs:
 
       - name: Preparar PRD (Ingress controller e certificado TLS)
         env:
-          PRD_HOST: ${{ vars.PRD_HOST || 'projeto-final.test' }}
+          PRD_HOST: ${{ vars.PRD_HOST || 'projeto-final.localhost' }}
         run: |
           set -euo pipefail
-          microk8s enable ingress
+          KUBECTL="microk8s kubectl" bash scripts/microk8s.sh ingress
           kubectl create namespace production --dry-run=client -o yaml | kubectl apply -f -
           if kubectl get secret projeto-final-tls -n production >/dev/null 2>&1; then
             echo "Certificado TLS de PRD já existe."
@@ -430,7 +426,7 @@ jobs:
             umask 077
             openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
               -keyout "$RUNNER_TEMP/tls.key" -out "$RUNNER_TEMP/tls.crt" \
-              -subj "/CN=$PRD_HOST" -addext "subjectAltName=DNS:$PRD_HOST" 2>/dev/null
+              -subj "/CN=$PRD_HOST" -addext "subjectAltName=DNS:$PRD_HOST,IP:127.0.0.1" 2>/dev/null
             kubectl create secret tls projeto-final-tls -n production \
               --cert="$RUNNER_TEMP/tls.crt" --key="$RUNNER_TEMP/tls.key" \
               --dry-run=client -o yaml | kubectl apply -f -
@@ -514,7 +510,7 @@ jobs:
     environment: production
     timeout-minutes: 20
     env:
-      PRD_HOST: ${{ vars.PRD_HOST || 'projeto-final.test' }}
+      PRD_HOST: ${{ vars.PRD_HOST || 'projeto-final.localhost' }}
     concurrency:
       group: deploy-prd
       cancel-in-progress: false
@@ -547,7 +543,7 @@ jobs:
           echo "KUBECONFIG=$PWD/kubeconfig-prd.yaml" >> "$GITHUB_ENV"
 
       - name: Repor a rede e os addons do cluster (Calico, DNS, armazenamento, métricas)
-        run: make cluster-addons MICROK8S="sudo -n /snap/bin/microk8s" KUBECTL="microk8s kubectl"
+        run: make cluster-addons
 
       - name: Remover o Keycloak de versões anteriores (namespace auth)
         run: kubectl delete namespace auth --ignore-not-found --wait=true --timeout=300s
@@ -555,7 +551,7 @@ jobs:
       - name: Verificar pré-requisitos preparados em STG
         run: |
           set -euo pipefail
-          microk8s status -a ingress | grep -q enabled || {
+          kubectl get daemonset nginx-ingress-microk8s-controller -n ingress >/dev/null 2>&1 || {
             echo "Ingress controller não ativo: o pipeline de stg tem de correr com sucesso antes de PRD."; exit 1; }
           kubectl get secret projeto-final-tls -n production >/dev/null 2>&1 || {
             echo "Certificado TLS em falta no namespace production: o pipeline de stg tem de correr com sucesso antes de PRD."; exit 1; }

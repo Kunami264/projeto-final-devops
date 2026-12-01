@@ -53,9 +53,10 @@ web:
 
 ingress:
   enabled: false
-  className: public
+  className: projeto-final
   controllerNamespace: ingress
   host: ""
+  anyHost: false
   annotations: {}
   tls:
     enabled: true
@@ -96,3 +97,7 @@ podDisruptionBudget:
 
 networkPolicy:
   enabled: true
+
+# Preenchido pelo Makefile só quando o kubelet do MicroK8s não tem --cluster-dns
+dns:
+  nameserver: ""
