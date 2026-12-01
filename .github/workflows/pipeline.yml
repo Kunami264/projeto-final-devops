@@ -42,9 +42,14 @@ jobs:
       - name: Checkout do código
         uses: actions/checkout@v5
 
+      - name: Descarregar a base de dados do Trivy (com repetição)
+        run: bash scripts/trivy-db.sh "$GITHUB_WORKSPACE/.cache/trivy"
+
       - name: Trivy — scan de dependências
         uses: aquasecurity/trivy-action@v0.36.0
         with:
+          # A base de dados já está na pasta: a cache da action não a deve substituir
+          cache: "false"
           scan-type: fs
           scan-ref: .
           scanners: vuln
@@ -54,6 +59,7 @@ jobs:
           exit-code: "1"
           format: table
         env:
+          TRIVY_SKIP_DB_UPDATE: "true"
           TRIVY_FILE_PATTERNS: 'pip:requirements-.*\.txt'
 
       - name: Configurar Python 3.12
@@ -63,7 +69,12 @@ jobs:
 
       # tests/security (pip-audit e Trivy às dependências) e SonarQube (código)
       - name: Testes de vulnerabilidades (pip-audit, Trivy, SonarQube)
-        run: make security PYTHON=python
+        run: |
+          # O volume é o que tests/security usa: /root/.cache/trivy
+          docker volume create trivy-cache >/dev/null
+          docker run --rm -v trivy-cache:/c -v "$GITHUB_WORKSPACE/.cache/trivy:/origem:ro" --entrypoint sh aquasec/trivy:0.76.1 \
+            -c 'mkdir -p /c/trivy && cp -r /origem/db /c/trivy/'
+          make security PYTHON=python
 
       - name: Guardar os relatórios de vulnerabilidades
         if: always()
@@ -88,15 +99,22 @@ jobs:
       - name: Build local para scan
         run: docker build --tag local/${{ matrix.service }}:${{ github.sha }} ./${{ matrix.service }}
 
+      - name: Descarregar a base de dados do Trivy (com repetição)
+        run: bash scripts/trivy-db.sh "$GITHUB_WORKSPACE/.cache/trivy"
+
       - name: Trivy — scan da imagem
         uses: aquasecurity/trivy-action@v0.36.0
         with:
+          # A base de dados já está na pasta: a cache da action não a deve substituir
+          cache: "false"
           image-ref: local/${{ matrix.service }}:${{ github.sha }}
           format: table
           severity: HIGH,CRITICAL
           # Não se ignora nada: vulnerabilidades sem correção também fazem falhar
           ignore-unfixed: false
           exit-code: "1"
+        env:
+          TRIVY_SKIP_DB_UPDATE: "true"
 
   build:
     name: Build (${{ matrix.service }})
