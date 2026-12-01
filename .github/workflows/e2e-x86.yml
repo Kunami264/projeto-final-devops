@@ -23,7 +23,8 @@ jobs:
     env:
       # O sudo aqui é do runner do GitHub: instala os programas e muda para o utilizador de teste.
       # Corre o make como o utilizador "prof", que não tem sudo: qualquer pedido de sudo faz falhar o teste
-      PROF: sudo -iu prof make -C /home/prof/ProjetoFinal
+      # O /etc/environment do runner aponta XDG_CONFIG_HOME para /home/runner, que o "prof" não pode ler (o Helm falhava)
+      PROF: sudo -iu prof env -u XDG_CONFIG_HOME make -C /home/prof/ProjetoFinal
     steps:
       - uses: actions/checkout@v6
 
