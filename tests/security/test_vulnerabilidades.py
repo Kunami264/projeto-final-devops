@@ -44,7 +44,7 @@ def _write_report(name: str, text: str) -> None:
 
 def _trivy(*args: str) -> dict:
     if shutil.which("docker") is None:
-        pytest.skip("Docker não disponível: o Trivy corre num contentor")
+        pytest.skip("Docker not available: Trivy runs in a container")
     cmd = [
         "docker", "run", "--rm",
         "-v", "trivy-cache:/root/.cache",
@@ -54,7 +54,7 @@ def _trivy(*args: str) -> dict:
         TRIVY_IMAGE, *args, "--scanners", "vuln", "--format", "json", "--quiet",
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-    assert result.returncode == 0, f"O Trivy não correu:\n{result.stderr}"
+    assert result.returncode == 0, f"Trivy did not run:\n{result.stderr}"
     return json.loads(result.stdout)
 
 
@@ -67,12 +67,12 @@ def _summarise(report: dict, title: str) -> tuple[str, list[str]]:
             counts[vuln["Severity"]] += 1
             line = (
                 f"{vuln['Severity']:<8} {vuln['VulnerabilityID']:<22} {vuln['PkgName']} "
-                f"{vuln['InstalledVersion']} -> {vuln.get('FixedVersion') or 'sem correção'} ({res['Target']})"
+                f"{vuln['InstalledVersion']} -> {vuln.get('FixedVersion') or 'no fix'} ({res['Target']})"
             )
             lines.append(line)
             if vuln["Severity"] in BLOCKING:
                 blocking.append(line)
-    lines.insert(2, "Total por severidade: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "0 vulnerabilidades"))
+    lines.insert(2, "Total by severity: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "0 vulnerabilities"))
     return "\n".join(lines) + "\n", blocking
 
 
@@ -84,20 +84,20 @@ def test_pip_audit_dependencias(requirements):
         capture_output=True, text=True, timeout=900,
     )
     _write_report(_report_name("pip-audit", requirements), result.stdout + result.stderr)
-    assert result.returncode == 0, f"pip-audit encontrou vulnerabilidades em {requirements}:\n{result.stdout}{result.stderr}"
+    assert result.returncode == 0, f"pip-audit found vulnerabilities in {requirements}:\n{result.stdout}{result.stderr}"
 
 
 def test_trivy_dependencias():
     report = _trivy("fs", "/src")
-    text, blocking = _summarise(report, "Trivy — dependências Python (requirements-*.txt)")
-    _write_report("trivy_dependencias.txt", text)
-    assert not blocking, "Vulnerabilidades HIGH/CRITICAL nas dependências:\n" + "\n".join(blocking)
+    text, blocking = _summarise(report, "Trivy: Python dependencies (requirements-*.txt)")
+    _write_report("trivy_dependencies.txt", text)
+    assert not blocking, "HIGH/CRITICAL vulnerabilities in the dependencies:\n" + "\n".join(blocking)
 
 
-@pytest.mark.skipif(not IMAGES, reason="TRIVY_IMAGES não definido (análise de imagens só em STG)")
+@pytest.mark.skipif(not IMAGES, reason="TRIVY_IMAGES not set (images are only scanned by make security-images)")
 @pytest.mark.parametrize("image", IMAGES)
 def test_trivy_imagem(image):
     report = _trivy("image", image)
-    text, blocking = _summarise(report, f"Trivy — imagem {image}")
-    _write_report(_report_name("trivy_imagem", image), text)
-    assert not blocking, f"Vulnerabilidades HIGH/CRITICAL na imagem {image}:\n" + "\n".join(blocking)
+    text, blocking = _summarise(report, f"Trivy: image {image}")
+    _write_report(_report_name("trivy_image", image), text)
+    assert not blocking, f"HIGH/CRITICAL vulnerabilities in image {image}:\n" + "\n".join(blocking)

@@ -221,12 +221,12 @@ jobs:
             U=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8002/health || true)
             O=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8001/health || true)
             if [ "$U" = "200" ] && [ "$O" = "200" ]; then
-              echo "Serviços prontos ao fim de ${i}s"
+              echo "Services ready after ${i}s"
               exit 0
             fi
             sleep 1
           done
-          echo "Timeout à espera dos serviços"
+          echo "Timed out waiting for the services"
           docker compose logs
           exit 1
 
@@ -267,8 +267,8 @@ jobs:
           elif command -v docker-compose >/dev/null 2>&1; then
             echo "COMPOSE=docker-compose" >> "$GITHUB_ENV"
           else
-            echo "Docker Compose não encontrado para o utilizador '$(whoami)' (HOME=$HOME) na máquina '$(hostname)'."
-            echo "Instalar o plugin para todos os utilizadores (README, secção 3.2)"
+            echo "Docker Compose not found for user '$(whoami)' (HOME=$HOME) on machine '$(hostname)'."
+            echo "Install the plugin for all users (README, section 3.2)"
             exit 1
           fi
 
@@ -286,24 +286,24 @@ jobs:
         if: always()
         run: |
           set +e
-          echo "## Observabilidade — DEV" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Observability: DEV" >> "$GITHUB_STEP_SUMMARY"
 
-          echo "### Métricas — Prometheus" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Metrics: Prometheus" >> "$GITHUB_STEP_SUMMARY"
           echo '```json' >> "$GITHUB_STEP_SUMMARY"
           curl -fsS 'http://localhost:9090/api/v1/query?query=up' | python3 -m json.tool >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-          echo "### Traces recentes — service-orders (Jaeger)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Recent traces: service-orders (Jaeger)" >> "$GITHUB_STEP_SUMMARY"
           echo '```json' >> "$GITHUB_STEP_SUMMARY"
           curl -fsS 'http://localhost:16686/api/traces?service=service-orders&limit=5&lookback=1h' | python3 -m json.tool >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-          echo "### Logs recentes — service-orders" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Recent logs: service-orders" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           $COMPOSE logs --tail=30 service-orders >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-          echo "### Logs recentes — service-users" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Recent logs: service-users" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           $COMPOSE logs --tail=30 service-users >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -328,13 +328,13 @@ jobs:
           KUBECTL="microk8s kubectl" bash scripts/microk8s.sh up
           microk8s status --wait-ready --timeout 120
 
-          echo "A confirmar que o API server responde a pedidos reais..."
+          echo "Checking that the API server answers real requests..."
           for i in $(seq 1 15); do
             if microk8s kubectl get --raw /readyz >/dev/null 2>&1; then
-              echo "API server pronto."
+              echo "API server ready."
               break
             fi
-            echo "Ainda não está pronto, a tentar de novo (${i}/15)..."
+            echo "Not ready yet, trying again (${i}/15)..."
             sleep 4
           done
       - name: Atualizar credencial GHCR no Kubernetes
@@ -343,7 +343,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$GHCR_PULL_TOKEN" || {
-            echo "GHCR_PULL_TOKEN_STG não está definido no Environment staging."
+            echo "GHCR_PULL_TOKEN_STG is not set in the staging Environment."
             exit 1
           }
 
@@ -383,7 +383,7 @@ jobs:
             -f k8s/observability/grafana.yaml
           depois=$(config_sum)
           if [ "$antes" != "$(printf '' | cksum)" ] && [ "$antes" != "$depois" ]; then
-            echo "Configuração do Prometheus alterada: a reiniciar para a carregar."
+            echo "Prometheus configuration changed: restarting it to load it."
             kubectl -n observability rollout restart deployment/prometheus
           fi
 
@@ -420,13 +420,13 @@ jobs:
           # Se o kubelet não tiver o DNS do cluster, os pods recebem-no diretamente (como no Makefile)
           dns_ip=$(KUBECTL="microk8s kubectl" bash scripts/microk8s.sh dns-fallback)
           if [ -n "$dns_ip" ]; then
-            echo "O kubelet não tem DNS configurado: os pods recebem-no diretamente ($dns_ip)."
+            echo "The kubelet has no cluster DNS set: the pods get it directly ($dns_ip)."
             extra+=(--set-string "dns.nameserver=$dns_ip")
           fi
 
           if helm status projeto-final -n staging >/dev/null 2>&1 && \
              ! helm history projeto-final -n staging 2>/dev/null | grep -qw deployed; then
-            echo "Release presa de uma tentativa anterior — a remover antes de instalar."
+            echo "Release stuck from a previous attempt: removing it before installing."
             helm uninstall projeto-final -n staging --wait
           fi
 
@@ -454,7 +454,7 @@ jobs:
           KUBECTL="microk8s kubectl" bash scripts/microk8s.sh ingress
           kubectl create namespace production --dry-run=client -o yaml | kubectl apply -f -
           if kubectl get secret projeto-final-tls -n production >/dev/null 2>&1; then
-            echo "Certificado TLS de PRD já existe."
+            echo "PRD TLS certificate already exists."
           else
             umask 077
             openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
@@ -476,21 +476,21 @@ jobs:
           cleanup() { kill "$PF_PROM" 2>/dev/null || true; }
           trap cleanup EXIT
 
-          echo "## Observabilidade — STG" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Observability: STG" >> "$GITHUB_STEP_SUMMARY"
           kubectl port-forward -n observability svc/prometheus 19090:9090 >/dev/null 2>&1 & PF_PROM=$!
           sleep 5
 
-          echo "### Métricas — Prometheus" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Metrics: Prometheus" >> "$GITHUB_STEP_SUMMARY"
           echo '```json' >> "$GITHUB_STEP_SUMMARY"
           curl -fsS 'http://localhost:19090/api/v1/query?query=up' | python3 -m json.tool >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-          echo "### Logs recentes — service-orders" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Recent logs: service-orders" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           kubectl logs -n staging -l app=service-orders --tail=30 --since=5m >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-          echo "### Logs recentes — service-users" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Recent logs: service-users" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           kubectl logs -n staging -l app=service-users --tail=30 --since=5m >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -556,7 +556,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$GHCR_PULL_TOKEN" || {
-            echo "GHCR_PULL_TOKEN_PRD não está definido no Environment production."
+            echo "GHCR_PULL_TOKEN_PRD is not set in the production Environment."
             exit 1
           }
           microk8s status --wait-ready --timeout 120
@@ -585,9 +585,9 @@ jobs:
         run: |
           set -euo pipefail
           kubectl get daemonset nginx-ingress-microk8s-controller -n ingress >/dev/null 2>&1 || {
-            echo "Ingress controller não ativo: o pipeline de stg tem de correr com sucesso antes de PRD."; exit 1; }
+            echo "Ingress controller not active: the stg pipeline must succeed before PRD."; exit 1; }
           kubectl get secret projeto-final-tls -n production >/dev/null 2>&1 || {
-            echo "Certificado TLS em falta no namespace production: o pipeline de stg tem de correr com sucesso antes de PRD."; exit 1; }
+            echo "TLS certificate missing in the production namespace: the stg pipeline must succeed before PRD."; exit 1; }
 
       - name: Deploy no Kubernetes via Helm (namespace production)
         env:
@@ -606,13 +606,13 @@ jobs:
           # Se o kubelet não tiver o DNS do cluster, os pods recebem-no diretamente (como no Makefile)
           dns_ip=$(KUBECTL="microk8s kubectl" bash scripts/microk8s.sh dns-fallback)
           if [ -n "$dns_ip" ]; then
-            echo "O kubelet não tem DNS configurado: os pods recebem-no diretamente ($dns_ip)."
+            echo "The kubelet has no cluster DNS set: the pods get it directly ($dns_ip)."
             extra+=(--set-string "dns.nameserver=$dns_ip")
           fi
 
           if helm status projeto-final -n production >/dev/null 2>&1 && \
              ! helm history projeto-final -n production 2>/dev/null | grep -qw deployed; then
-            echo "Release presa de uma tentativa anterior — a remover antes de instalar."
+            echo "Release stuck from a previous attempt: removing it before installing."
             helm uninstall projeto-final -n production --wait
           fi
 

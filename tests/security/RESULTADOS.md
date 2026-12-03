@@ -4,12 +4,12 @@ Testes de segurança do código e das dependências (M8). Não precisam do ambie
 
 | Ferramenta | O que analisa | Onde corre | Comando |
 |---|---|---|---|
-| **pip-audit** 2.10.1 | Dependências Python de cada serviço (`requirements-prd.txt` e `requirements-tracing.txt`) | `make security` e pipeline | `make security-deps` |
-| **Trivy** 0.76.1 (fs) | Os mesmos ficheiros de dependências, com a base de dados do Trivy | `make security` e pipeline | `make security-deps` |
+| **pip-audit** 2.10.1 | Dependências Python de cada serviço (`requirements-prd.txt` e `requirements-tracing.txt`) | `make security` e pipeline | `make security-pip-audit` |
+| **Trivy** 0.76.1 (fs) | Os mesmos ficheiros de dependências, com a base de dados do Trivy | `make security` e pipeline | `make security-trivy` |
 | **Trivy** 0.76.1 (imagem) | As imagens construídas, `stg` e `main` (sistema operativo e pacotes Python) | `make security` e pipeline | `make security-images` |
 | **SonarQube** Community 26.9 | Código Python: vulnerabilidades, *security hotspots* e qualidade | DEV e pipeline | `make sonar` |
 
-`make security` reúne o pip-audit, o Trivy às dependências e às imagens e o SonarQube, e está incluído em `make test-dev`. Só precisa do Docker: não é preciso nenhum ambiente nem o cluster a correr. Os testes estão em [`test_vulnerabilidades.py`](test_vulnerabilidades.py). Cada execução grava os relatórios detalhados em `tests/security/reports/`, e o pipeline guarda-os como artefacto (`relatorios-seguranca`).
+`make security` reúne o pip-audit, o Trivy às dependências e às imagens e o SonarQube, separado dos testes unitários (`make test-dev`) e de integração (`make test-stg`). Só precisa do Docker: não é preciso nenhum ambiente nem o cluster a correr. Os testes estão em [`test_vulnerabilidades.py`](test_vulnerabilidades.py). Cada execução apaga os relatórios anteriores e grava um por ferramenta em `tests/security/reports/` (`pip-audit_*.txt`, `trivy_dependencies.txt`, `trivy_image_*.txt` e `sonarqube.txt`), e o pipeline guarda-os como artefacto (`relatorios-seguranca`).
 
 **Política:** nenhuma vulnerabilidade é ignorada. O `.trivyignore` foi eliminado, e qualquer vulnerabilidade HIGH ou CRITICAL (com ou sem correção disponível) faz falhar os testes.
 
@@ -20,7 +20,7 @@ Testes de segurança do código e das dependências (M8). Não precisam do ambie
 | pip-audit — 4 ficheiros de dependências | 0 vulnerabilidades |
 | Trivy — dependências | 0 vulnerabilidades |
 | Trivy — imagens `service-users`, `service-orders` e `web` | 0 vulnerabilidades, em todas as severidades |
-| SonarQube | 0 *issues*; *quality gate* "Segurança" aprovado |
+| SonarQube | 0 *issues*; *quality gate* "Security" aprovado |
 
 ## Vulnerabilidades encontradas e como foram resolvidas
 
@@ -47,4 +47,4 @@ Antes desta correção, o `.trivyignore` escondia três CVEs. A análise complet
 | 1 × complexidade cognitiva de `scripts/demo.py` (17, limite 15) | Função `main` dividida em `parse_args`, `_build_request` e `call` |
 | 2 × testes (`yield` inútil num *fixture*, asserção composta) | *Fixture* sem `yield`; asserção dividida em duas |
 
-Foi também corrigido o *quality gate* "Segurança". O SonarQube 26 junta condições de "código novo" (cobertura de testes, duplicação, *issues*) a cada *gate* criado. Por isso, a partir da segunda análise o *gate* falhava sempre que o código mudava. O `make sonar-up` passa a deixar apenas a condição de segurança.
+Foi também corrigido o *quality gate* de segurança (hoje chamado "Security"). O SonarQube 26 junta condições de "código novo" (cobertura de testes, duplicação, *issues*) a cada *gate* criado. Por isso, a partir da segunda análise o *gate* falhava sempre que o código mudava. O `make sonar-up` passa a deixar apenas a condição de segurança.

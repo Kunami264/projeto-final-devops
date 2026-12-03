@@ -39,8 +39,8 @@ def _esperar_ambiente() -> str:
     if not em_falta:
         return ""
     detalhe = ", ".join(f"{n} ({u})" for n, u in em_falta.items())
-    return (f"O ambiente não respondeu em {TIMEOUT} s: {detalhe}. "
-            "Confirmar que os pods estão prontos (kubectl get pods -n staging).")
+    return (f"The environment did not answer within {TIMEOUT} s: {detalhe}. "
+            "Check that the pods are ready (kubectl get pods -n staging).")
 
 
 @pytest.fixture(scope="session", autouse=True)
