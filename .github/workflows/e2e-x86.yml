@@ -30,7 +30,7 @@ jobs:
 
       - name: Arquitetura da máquina
         run: |
-          echo "arquitetura: $(uname -m) · $(nproc) CPU · $(free -h | awk '/Mem/ {print $2}') RAM · $(lsb_release -ds)" \
+          echo "architecture: $(uname -m) · $(nproc) CPU · $(free -h | awk '/Mem/ {print $2}') RAM · $(lsb_release -ds)" \
             | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$(uname -m)" = x86_64 ]
 
@@ -70,7 +70,7 @@ jobs:
       - name: make clean e PRD volta a subir
         run: |
           $PROF clean
-          echo "--- depois do make clean ---" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "--- after make clean ---" | tee -a "$GITHUB_STEP_SUMMARY"
           sudo microk8s kubectl get all -A 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           $PROF build-prd
           $PROF run-prd

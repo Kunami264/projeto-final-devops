@@ -1,12 +1,12 @@
 {{- if .Values.ingress.enabled }}
 {{- if not .Values.ingress.host }}
-{{- fail "ingress.host é obrigatório quando ingress.enabled=true" }}
+{{- fail "ingress.host is required when ingress.enabled=true" }}
 {{- end }}
 {{- if and .Values.ingress.tls.enabled .Values.ingress.tls.certManager.enabled (not .Values.ingress.tls.certManager.clusterIssuer) }}
-{{- fail "ingress.tls.certManager.clusterIssuer é obrigatório quando cert-manager está ativo" }}
+{{- fail "ingress.tls.certManager.clusterIssuer is required when cert-manager is enabled" }}
 {{- end }}
 {{- if and (eq .Values.environment "production") (not .Values.ingress.tls.enabled) }}
-{{- fail "Em produção o Ingress tem de ter TLS (ingress.tls.enabled=true)" }}
+{{- fail "In production the Ingress must use TLS (ingress.tls.enabled=true)" }}
 {{- end }}
 {{- $annotations := deepCopy (.Values.ingress.annotations | default dict) }}
 {{- if .Values.ingress.tls.enabled }}

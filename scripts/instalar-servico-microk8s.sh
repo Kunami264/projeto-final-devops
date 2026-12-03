@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Preparação da máquina (uma única vez, pelo administrador, depois de instalar o MicroK8s).
+# Preparação da máquina (uma única vez, depois de instalar o MicroK8s). O make corre-o sozinho, com sudo,
+# na primeira vez que precisa de ligar ou parar o MicroK8s; também se pode correr à mão.
 #
 # Instala um pequeno serviço do systemd que liga e para o MicroK8s a pedido. Depois disto, "make run-stg",
 # "make run-prd" e "make stop-cluster" ligam e param o cluster sozinhos, sem passwords.
@@ -17,21 +18,21 @@ PROG=/usr/local/sbin/$NAME
 UNITS=/etc/systemd/system
 SOCKET=/run/$NAME.sock
 
-[ "$(id -u)" = 0 ] || { echo "✗ Este passo é do administrador da máquina e faz-se uma única vez (README, secção 3.5)"; exit 1; }
-command -v systemctl >/dev/null || { echo "✗ Esta máquina não usa systemd"; exit 1; }
+[ "$(id -u)" = 0 ] || { echo "✗ This step needs administrator rights (sudo) and is done once per machine (README, section 3.5)"; exit 1; }
+command -v systemctl >/dev/null || { echo "✗ This machine does not use systemd"; exit 1; }
 
 if [ "${1:-}" = --remover ]; then
     systemctl disable --now $NAME.socket 2>/dev/null || true
     rm -f $PROG $SOCKET $UNITS/$NAME.socket "$UNITS/$NAME@.service"
     systemctl daemon-reload
-    echo "✓ Serviço removido"
+    echo "✓ Service removed"
     exit 0
 fi
 
-[ -d /snap/microk8s/current ] || { echo "✗ O MicroK8s não está instalado (README, secção 3.4)"; exit 1; }
+[ -d /snap/microk8s/current ] || { echo "✗ MicroK8s is not installed (README, section 3.4)"; exit 1; }
 GROUP=microk8s
 getent group $GROUP >/dev/null || GROUP=snap_microk8s
-getent group $GROUP >/dev/null || { echo "✗ O grupo do MicroK8s não existe"; exit 1; }
+getent group $GROUP >/dev/null || { echo "✗ The MicroK8s group does not exist"; exit 1; }
 
 umask 022
 install -d -m 0755 /usr/local/sbin
@@ -72,17 +73,17 @@ stop() {
 read -r -t 5 -n 16 pedido || true
 case "$pedido" in
     start | stop) ;;
-    *) echo "erro: pedido desconhecido"; exit 0 ;;
+    *) echo "error: unknown request"; exit 0 ;;
 esac
 exec 9>/run/projeto-final-microk8s.lock
-flock -w 300 9 || { echo "erro: outro pedido em curso"; exit 0; }
-if out=$($pedido 2>&1); then echo ok; else echo "erro: $(echo "$out" | tail -1)"; fi
+flock -w 300 9 || { echo "error: another request in progress"; exit 0; }
+if out=$($pedido 2>&1); then echo ok; else echo "error: $(echo "$out" | tail -1)"; fi
 EOF
 chmod 0755 "$PROG.tmp" && mv -f "$PROG.tmp" $PROG
 
 cat >$UNITS/$NAME.socket <<EOF
 [Unit]
-Description=Projeto Final: ligar e parar o MicroK8s (socket)
+Description=Projeto Final: start and stop MicroK8s (socket)
 
 [Socket]
 ListenStream=$SOCKET
@@ -98,7 +99,7 @@ WantedBy=sockets.target
 EOF
 cat >"$UNITS/$NAME@.service" <<EOF
 [Unit]
-Description=Projeto Final: ligar e parar o MicroK8s
+Description=Projeto Final: start and stop MicroK8s
 CollectMode=inactive-or-failed
 
 [Service]
@@ -111,4 +112,4 @@ EOF
 systemctl daemon-reload
 systemctl enable $NAME.socket >/dev/null 2>&1
 systemctl restart $NAME.socket
-echo "✓ Serviço instalado: o grupo $GROUP pode ligar e parar o MicroK8s com o make, sem passwords"
+echo "✓ Service installed: the $GROUP group can now start and stop MicroK8s with make, without passwords"

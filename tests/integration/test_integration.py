@@ -22,7 +22,7 @@ def _get_real_token() -> str:
         except (httpx.HTTPStatusError, httpx.RequestError) as exc:
             last_error = exc
             time.sleep(2)
-    raise RuntimeError(f"Não foi possível obter um token em {TOKEN_URL}: {last_error}")
+    raise RuntimeError(f"Could not get a token from {TOKEN_URL}: {last_error}")
 
 
 @pytest.fixture(scope="module")

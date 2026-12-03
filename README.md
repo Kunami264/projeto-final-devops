@@ -97,14 +97,14 @@ make check
 
 | Recurso | Mínimo | Observações |
 |---|---|---|
-| Memória | 8 GB (com PRD sozinho, a máquina de teste de 8 GB usou cerca de 1,6 GB) | Cada ambiente sobe sozinho e nenhum precisa de outro em cima. Os *builds* e os testes de segurança só precisam do Docker. `make test-dev` para primeiro DEV, porque os testes não precisam dele |
+| Memória | 8 GB (com PRD sozinho, a máquina de teste de 8 GB usou cerca de 1,6 GB) | Cada ambiente sobe sozinho e nenhum precisa de outro em cima. Os *builds* e os testes unitários e de segurança só precisam do Docker, sem nenhum ambiente a correr |
 | CPU | 4 núcleos | Com 2 núcleos funciona, mais devagar |
 | Disco livre | 30 GB | Imagens Docker, imagens do cluster e volumes |
 | Arquitetura | x86_64 ou arm64 | As imagens usadas existem para as duas arquiteturas. Funciona em VM (por exemplo VirtualBox ou Parallels com Ubuntu 24.04) ou em PC físico; não é preciso *nested virtualization*. `make check` mostra a arquitetura e o tipo de virtualização |
 | Relógio | Sincronizado (NTP) | Uma hora errada invalida os *tokens* do cluster e da aplicação: `sudo timedatectl set-ntp true` |
 | Rede | Acesso à Internet | Descarregamento de imagens (Docker Hub, quay.io, registry.k8s.io, GHCR) e da base de dados de vulnerabilidades do Trivy |
 
-O projeto é desenvolvido em ARM e STG e PRD foram testados nessa arquitetura em Ubuntu 22.04 (MicroK8s 1.30), 24.04 (1.33) e 26.04 (1.36, com o `sudo-rs`): construir, subir, testar, parar e voltar a ligar o cluster, reiniciar a máquina e limpar. O *workflow* `.github/workflows/e2e-x86.yml` confirma que também corre em x86_64: numa máquina Ubuntu 24.04 limpa, com um utilizador **sem `sudo`** (só nos grupos `docker` e `microk8s`), sobe e valida STG, para o cluster, sobe PRD, corre `make clean` e volta a subir PRD.
+O projeto é desenvolvido em ARM e STG e PRD foram testados nessa arquitetura em Ubuntu 22.04 (MicroK8s 1.30), 24.04 (1.33 e 1.35) e 26.04 (1.36, com o `sudo-rs`): construir, subir, testar, parar e voltar a ligar o cluster, reiniciar a máquina e limpar. O *workflow* `.github/workflows/e2e-x86.yml` confirma que também corre em x86_64: numa máquina Ubuntu 24.04 limpa, com um utilizador **sem `sudo`** (só nos grupos `docker` e `microk8s`), sobe e valida STG, para o cluster, sobe PRD, corre `make clean` e volta a subir PRD.
 
 ### 3.2 Programas
 
@@ -128,7 +128,7 @@ O Trivy não precisa de ser instalado: corre num contentor (`aquasec/trivy`). O 
 |---|---|---|
 | Acesso ao Docker | Todos os comandos `make` usam `docker` diretamente | `sudo usermod -aG docker $USER` e iniciar nova sessão (ou `newgrp docker`) |
 | Acesso ao MicroK8s | Todos os comandos `make` de STG e PRD | `sudo usermod -aG microk8s $USER` e iniciar nova sessão (ou `newgrp microk8s`) |
-| Administrador (só para preparar a máquina) | Instalar os programas (3.2 e 3.4), adicionar o utilizador aos dois grupos e instalar o serviço que liga e para o MicroK8s (3.5), uma única vez. **Nenhum comando do projeto usa `sudo`** | — |
+| Administrador (só para preparar a máquina) | Instalar os programas (3.2 e 3.4) e adicionar o utilizador aos dois grupos. O serviço que liga e para o MicroK8s (3.5) é instalado pelo próprio `make`, na primeira vez que precisa dele: é o único momento em que o projeto usa `sudo` | Utilizador com `sudo`, ou o administrador corre uma vez o comando da secção 3.5 |
 | Portas livres | Acesso aos serviços | DEV: 8000–8002, 3000, 9090, 16686, 4317 e 9500 (SonarQube). STG: 8100–8102. Ferramentas do cluster: 3100 e 9190. PRD: 80 e 443 |
 
 `make check` confirma estas permissões antes do primeiro *build*.
@@ -147,21 +147,31 @@ Iniciar nova sessão (ou `newgrp microk8s`) para o grupo ficar ativo.
 
 O DNS, o armazenamento e as métricas são instalados automaticamente por `make run-stg` e `make run-prd`, e o Ingress por `make run-prd`. `make clean` remove-os. Não é preciso ativar nenhum *addon*.
 
-### 3.5 O projeto não usa `sudo`
+### 3.5 Uso de `sudo`: uma única vez, para ligar e parar o MicroK8s
 
-Nenhum comando `make`, *script* ou *workflow* de entrega usa `sudo`. Basta pertencer aos grupos `docker` e `microk8s`:
+Os comandos do projeto correm com o utilizador normal, que só precisa dos grupos `docker` e `microk8s`:
 
 - **Cluster:** o `microk8s enable`, `disable` e `ctr` pedem `sudo` por dentro, por isso não são usados. `scripts/microk8s.sh` aplica com `kubectl` os manifestos que vêm com o MicroK8s (DNS, armazenamento e métricas) e o Ingress do projeto (`k8s/ingress/`), e carrega as imagens pelo *socket* do containerd.
 - **Endereço de PRD:** `projeto-final.localhost` aponta sempre para a própria máquina, e de fora usa-se o IP. Não é preciso alterar o `/etc/hosts`.
-- **Ligar e parar o MicroK8s:** o Ubuntu reserva isto ao administrador. Na preparação da máquina, **uma única vez**, o administrador instala um pequeno serviço do systemd que o faz a pedido do grupo `microk8s`. Na pasta do projeto, depois de o obter (fim desta secção):
+- **Ligar e parar o MicroK8s:** o Ubuntu reserva isto ao administrador. Por isso, o projeto instala um pequeno serviço do systemd que o faz a pedido do grupo `microk8s`. Não é preciso fazer nada à mão: na primeira vez que um comando `make` encontra o MicroK8s parado (ou `make stop-cluster` o quer parar), explica numa linha o que vai fazer e instala o serviço com `sudo`, que pede a palavra-passe do utilizador. É o único momento em que o projeto usa `sudo`, e acontece uma vez por máquina:
+
+  ```text
+  ===== [K8S] MicroK8s is stopped: one-time machine setup =====
+    Ubuntu only lets administrators start and stop MicroK8s. This installs a small system service
+    (scripts/instalar-servico-microk8s.sh) so that make can do it from now on, without passwords.
+    It is the only step that uses sudo, and it runs once per machine.
+    sudo will ask for the password of ubuntu:
+  ```
+
+  A partir daí, os comandos `make` que usam o cluster (`run-stg`, `run-prd`, `clean`, etc.) ligam o MicroK8s se estiver parado (e reiniciam-no se não responder), e `make stop-cluster` para-o e liberta toda a memória, sem palavras-passe e mantendo os dados. O serviço só aceita os pedidos "ligar" e "parar", só do grupo `microk8s`, e não depende da versão do Ubuntu.
+
+  Se o utilizador não puder usar `sudo` (ou não houver terminal, como no pipeline), o `make` para e indica o comando para o administrador correr uma vez, na pasta do projeto:
 
   ```bash
   sudo bash scripts/instalar-servico-microk8s.sh
   ```
 
-  A partir daí, os comandos `make` que usam o cluster (`run-stg`, `run-prd`, `clean`, etc.) ligam o MicroK8s se estiver parado (e reiniciam-no se não responder), e `make stop-cluster` para-o e liberta toda a memória, sem passwords e mantendo os dados. O serviço só aceita os pedidos "ligar" e "parar", só do grupo `microk8s`, e não depende da versão do Ubuntu. Remove-se com a opção `--remover`.
-
-  Sem este passo tudo o resto funciona, desde que o MicroK8s esteja ligado (arranca com a máquina, exceto se alguém o tiver desligado com `microk8s stop`). Se estiver parado, o `make` para logo e indica o que falta.
+  Remove-se com a opção `--remover`. Com o MicroK8s ligado (arranca com a máquina, exceto se alguém o tiver desligado com `microk8s stop`), nada disto é necessário.
 
 Em sistemas sem MicroK8s (macOS ou Windows), a solução executa igualmente num cluster [kind](https://kind.sigs.k8s.io/), criado com `kind create cluster --name dev`. O `Makefile` deteta automaticamente o cluster disponível e os comandos são os mesmos. As diferenças estão no acesso a PRD (secção 4.3) e em ligar e parar o cluster, que no kind só precisa do Docker e dispensa o serviço da secção 3.5.
 
@@ -179,7 +189,7 @@ cd projeto-final-devops
 
 ## 4. Instalação e execução
 
-Todas as operações são realizadas através do `make`. Cada ambiente segue a mesma sequência e sobe sozinho, sem precisar de outro ambiente em cima:
+Todas as operações são realizadas através do `make`. As mensagens do `make` e dos *scripts* estão em inglês, sem acentos, para se lerem bem em qualquer terminal. Os comandos demorados mostram, logo no início, a data e a hora de arranque e, na última linha, a hora de fim e a duração total; durante as esperas, mostram a hora, o tempo decorrido e o limite. Cada ambiente segue a mesma sequência e sobe sozinho, sem precisar de outro ambiente em cima:
 
 ```text
 DEV:  make build-dev → make run-dev → make test-dev
@@ -187,7 +197,7 @@ STG:  make build-stg → make run-stg → make test-stg
 PRD:  make run-prd   (requer STG validado: build-stg → run-stg → test-stg; alternativas: make build-prd ou make pull-prd)
 ```
 
-Os *builds* (`build-*`) e os testes de segurança (`make security`: pip-audit, Trivy e SonarQube) só usam o Docker: não precisam do cluster nem de nenhum ambiente a correr. Para levar para PRD exatamente as imagens validadas em STG, `make test-stg` promove-as (`stg` → `main`, sem novo *build*) e substitui o `make build-prd`; antes de `make run-prd`, `make stop-stg stop-infra` liberta a memória de STG.
+Os *builds* (`build-*`) e os testes de segurança (`make security`: pip-audit, Trivy e SonarQube) só usam o Docker: não precisam do cluster nem de nenhum ambiente a correr. Os testes de segurança estão separados dos unitários (`make test-dev`) e dos de integração (`make test-stg`), e cada ferramenta grava o seu relatório (secção 10.2). Para levar para PRD exatamente as imagens validadas em STG, `make test-stg` promove-as (`stg` → `main`, sem novo *build*) e substitui o `make build-prd`; antes de `make run-prd`, `make stop-stg stop-infra` liberta a memória de STG.
 
 A lista completa de comandos é apresentada por `make help`.
 
@@ -197,9 +207,10 @@ A lista completa de comandos é apresentada por `make help`.
 |---|---|---|
 | 1. Construção | `make build-dev` | Cria o ambiente virtual Python (`.venv`) e constrói as imagens Docker |
 | 2. Arranque | `make run-dev` | Inicia todos os serviços e apresenta os endereços e as credenciais |
-| 3. Testes | `make test-dev` | Para o ambiente (os testes não precisam dele e assim há memória para o SonarQube) e executa os testes unitários e de vulnerabilidades: pip-audit, Trivy e SonarQube. No fim, volta-se a subir o ambiente com `make run-dev` |
-| 4. Demonstração (opcional) | `make demo-dev` | Autentica-se e cria, edita e apaga um cliente e uma encomenda |
-| 5. Paragem | `make stop-dev` | Para os serviços, incluindo o SonarQube, mantendo os dados |
+| 3. Testes unitários | `make test-dev` | Executa os testes unitários dos dois serviços. Não precisam do ambiente a correr |
+| 4. Testes de segurança | `make security` | pip-audit, Trivy e SonarQube, com um relatório por ferramenta em `tests/security/reports/` (secção 10.2). Só precisam do Docker; para poupar memória, pode parar-se antes o ambiente com `make stop-dev` |
+| 5. Demonstração (opcional) | `make demo-dev` | Autentica-se e cria, edita e apaga um cliente e uma encomenda |
+| 6. Paragem | `make stop-dev` | Para os serviços, incluindo o SonarQube, mantendo os dados |
 
 Após o arranque, o site de gestão fica disponível em <http://localhost:8000>.
 
@@ -209,8 +220,8 @@ STG é o ambiente de validação. As imagens aprovadas aqui podem seguir para PR
 
 | Passo | Comando | Resultado |
 |---|---|---|
-| 1. Construção | `make build-stg` | Constrói as imagens com as dependências de produção (só Docker, sem cluster) e instala no `.venv` os módulos de teste. Se DEV estiver a correr, sugere `make stop-dev`, para os dois ambientes não disputarem a memória |
-| 2. Arranque | `make run-stg` | Liga o MicroK8s se estiver parado, prepara o cluster (DNS, armazenamento e métricas), instala a monitorização de STG, carrega as imagens no cluster e instala a aplicação |
+| 1. Construção | `make build-stg` | Constrói as três imagens em paralelo, com as dependências de produção (só Docker, sem cluster), e instala no `.venv` os módulos de teste. Se DEV estiver a correr, sugere `make stop-dev`, para os dois ambientes não disputarem a memória |
+| 2. Arranque | `make run-stg` | Liga o MicroK8s se estiver parado, prepara o cluster (DNS, armazenamento e métricas), instala a monitorização de STG, carrega as imagens no cluster (só as que mudaram) e instala a aplicação |
 | 3. Validação | `make test-stg` | Executa os testes de integração e *smoke* contra o cluster. Se forem aprovados, promove as imagens para PRD (`stg` → `main`, sem novo *build*). `make integration-stg` executa apenas os testes |
 | 4. Paragem | `make stop-stg stop-infra` | Remove a aplicação e a monitorização de STG, para libertar memória antes de PRD |
 | 5. Demonstração (opcional) | `make demo-stg` | Cria, edita e apaga um cliente e uma encomenda |
@@ -231,7 +242,7 @@ PRD sobe sozinho: no cluster ficam apenas a aplicação (`production`), o Ingres
 |---|---|---|
 | 1. Imagens | `make build-stg run-stg test-stg` | Caminho recomendado: PRD recebe as imagens validadas em STG. Depois, `make stop-stg stop-infra` liberta a memória: STG não precisa de ficar a correr. Alternativas: `make build-prd` (constrói só as imagens de PRD) ou `make pull-prd` (descarrega-as do GHCR) |
 | 2. Publicação (opcional) | `make push-prd` | Publica as imagens no registo (GHCR), para outra máquina as descarregar |
-| 3. Arranque | `make run-prd` | Começa por verificar as imagens: se faltarem, para logo e indica os comandos a executar, por ordem. Depois liga o MicroK8s se estiver parado, prepara o cluster (incluindo o Ingress), gera o certificado TLS, carrega as imagens e sobe a aplicação em HTTPS |
+| 3. Arranque | `make run-prd` | Começa por verificar as imagens: se faltarem, para logo e indica os comandos a executar, por ordem. Depois liga o MicroK8s se estiver parado, prepara o cluster (incluindo o Ingress), gera o certificado TLS, carrega as imagens e sobe a aplicação em HTTPS. As imagens promovidas de STG já estão no cluster: recebem só a etiqueta `main`, sem nova cópia |
 | 4. Verificação | `make status-prd` | Apresenta as réplicas, os *health-checks*, o escalonamento automático e o Ingress |
 
 Na máquina do cluster, o site responde em `projeto-final.localhost`; de outro computador da rede, no IP da máquina (o `make run-prd` mostra-o).
@@ -241,6 +252,12 @@ O site de gestão fica disponível em <https://projeto-final.localhost/>. Os ped
 Em cluster kind, o ponto de entrada não ocupa a porta 443 da máquina: é necessário manter em execução `make forward-prd` e utilizar <https://projeto-final.localhost:8443/>.
 
 A disponibilidade em produção é assegurada pelos *health-checks* do Kubernetes (*readiness* e *liveness*) e pelo escalonamento automático.
+
+**Tempo de arranque.** O que mais demora é a primeira vez: o cluster descarrega as imagens dos seus componentes (rede, DNS, armazenamento, métricas e Ingress), o que depende da rede, e cada imagem do projeto é copiada do Docker para o cluster, o que depende do disco. Nas vezes seguintes:
+
+- uma imagem que já está no cluster, sem alterações, não volta a ser copiada (`already in the cluster, unchanged`);
+- as imagens promovidas de STG para PRD são as mesmas: recebem só a etiqueta `main` no cluster, sem cópia (`same image as …: tagged in the cluster, no copy`);
+- o `metrics-server`, que só serve o HPA, arranca em segundo plano: o `make` não espera por ele. Até estar pronto, `make status-prd` mostra o HPA com `cpu: <unknown>` e 1 réplica, o que é normal.
 
 **Réplicas em PRD.** Sem carga, corre **1 pod de cada**: `web`, `service-users`, `service-orders` e `postgres-orders`, como no HLD (`×1`). As duas APIs têm escalonamento automático (HPA) até 3 réplicas (`×1–3` no HLD): só sobem quando o CPU médio passa 70 % do pedido durante 2 minutos, e voltam a 1 cinco minutos depois de a carga acabar. O site e a base de dados têm sempre 1 réplica.
 
@@ -354,7 +371,7 @@ sum(rate(http_requests_total[5m])) by (service)
 | `make clean-stg` | Remove a aplicação e o *namespace* `staging`, todas as imagens do projeto (no cluster e no Docker). **Elimina os dados** |
 | `make clean-prd` | Remove a aplicação, o *namespace* `production` (com o Secret TLS) e o certificado gerado em `.certs`. **Elimina os dados** |
 | `make stop-infra` | Remove a monitorização de STG (Prometheus e Grafana), para libertar memória |
-| `make stop-cluster` | Para o MicroK8s e liberta toda a memória, mantendo os dados. `make run-stg` / `make run-prd` voltam a ligá-lo (requer a secção 3.5) |
+| `make stop-cluster` | Para o MicroK8s e liberta toda a memória, mantendo os dados. `make run-stg` / `make run-prd` voltam a ligá-lo (na primeira vez, instala o serviço da secção 3.5) |
 | `make clean-infra` | Remove a monitorização de STG, o Ingress controller, o RBAC de cluster do Prometheus, as imagens de terceiros carregadas no cluster e os componentes que o projeto instalou no cluster (métricas, armazenamento e DNS) |
 | `make sonar-down` | Para o SonarQube, preservando as análises |
 | `make clean-sonar` | Remove o SonarQube: contentor, volumes (análises) e imagem |
@@ -370,22 +387,25 @@ Após `make clean` não subsiste qualquer recurso do projeto no cluster nem na m
 
 | Mensagem | Causa | Resolução |
 |---|---|---|
-| `O MicroK8s está parado, e falta o passo de preparação` | O serviço da secção 3.5 não está instalado nesta máquina | O administrador instala-o uma única vez; depois o `make` liga o MicroK8s sozinho |
-| `As portas 80/443 já estão ocupadas por outro Ingress controller` | O cluster tem outro Ingress (por exemplo o Traefik do addon `ingress` do MicroK8s 1.36) | PRD traz o seu próprio Ingress e precisa das portas. O administrador desativa o outro (`microk8s disable ingress`, que pede a palavra-passe) |
-| `PRD ainda não pode arrancar` ao executar `make run-prd` | Faltam as imagens de PRD | Executar os comandos indicados, por ordem: `make build-stg`, `make run-stg`, `make test-stg` (ou `make build-prd` / `make pull-prd`) |
+| `MicroK8s is stopped: one-time machine setup` e um pedido de palavra-passe | O MicroK8s está parado e o serviço da secção 3.5 ainda não está instalado nesta máquina | Introduzir a palavra-passe do utilizador: o `make` instala o serviço e continua. É a única vez que o pede |
+| `The user ... cannot use sudo here` | O utilizador não pode usar `sudo`, ou não há terminal (pipeline) | O administrador corre uma vez `sudo bash scripts/instalar-servico-microk8s.sh` (secção 3.5) |
+| `Ports 80/443 are already used by another Ingress controller` | O cluster tem outro Ingress (por exemplo o Traefik do addon `ingress` do MicroK8s 1.36) | PRD traz o seu próprio Ingress e precisa das portas. O administrador desativa o outro (`microk8s disable ingress`, que pede a palavra-passe) |
+| `PRD cannot start yet` ao executar `make run-prd` | Faltam as imagens de PRD | Executar os comandos indicados, por ordem: `make build-stg`, `make run-stg`, `make test-stg` (ou `make build-prd` / `make pull-prd`) |
 | `kubernetes cluster unreachable` ao utilizar o `helm` diretamente | O Helm não tem indicação do cluster a utilizar | Executar `make kubeconfig` e acrescentar `--kubeconfig kubeconfig-make.yaml` ao comando. Os comandos `make` fazem-no automaticamente |
 | `UPGRADE FAILED: "projeto-final" has no deployed releases` | Uma instalação anterior foi interrompida | Os comandos `make run-stg` e `make run-prd` e o pipeline removem automaticamente a instalação incompleta |
-| `Credenciais do SonarQube recusadas` | A palavra-passe do SonarQube foi alterada manualmente no painel | `make security SONAR_PASSWORD=<palavra-passe atual>`, ou `make clean-sonar` para recriar o servidor |
+| `SonarQube rejected the credentials` | A palavra-passe do SonarQube foi alterada manualmente no painel | `make security SONAR_PASSWORD=<palavra-passe atual>`, ou `make clean-sonar` para recriar o servidor |
 | `Connection refused` nos primeiros testes de `make test-stg` | A porta local do *port-forward* abria antes de o túnel até ao *pod* responder | Corrigido: antes do primeiro teste, `tests/conftest.py` espera (até 120 s) que o site e as APIs respondam por HTTP, e os endereços usam `127.0.0.1`. Se o tempo esgotar, a mensagem indica o serviço em falta: confirmar os *pods* com `kubectl get pods -n staging` |
-| `o kubelet não tem DNS configurado` | Um `microk8s disable dns` (usado por versões anteriores do `make clean`) retirou o DNS ao kubelet | Resolvido automaticamente: o `make` indica o DNS diretamente nos *pods*. O pipeline não faz este ajuste; no *runner*, o administrador repõe-no uma vez com `microk8s enable dns` |
+| `the kubelet has no cluster DNS set` | Um `microk8s disable dns` (usado por versões anteriores do `make clean`) retirou o DNS ao kubelet | Resolvido automaticamente: o `make` indica o DNS diretamente nos *pods*. O pipeline não faz este ajuste; no *runner*, o administrador repõe-no uma vez com `microk8s enable dns` |
 | `permission denied ... docker.sock` | O utilizador não pertence ao grupo `docker` | `sudo usermod -aG docker $USER` e iniciar nova sessão (secção 3.3) |
 | `ensurepip is not available` ao criar o `.venv` | Falta o módulo `venv` do Python | `sudo apt install python3-venv` |
-| A máquina fica sem memória | Vários ambientes ao mesmo tempo (DEV, STG, monitorização, SonarQube) | Nenhum ambiente precisa de outro em cima: `make stop-dev` antes de STG, `make stop-stg stop-infra` antes de PRD; `make test-dev` para DEV antes dos testes e para o SonarQube no fim. Recomendam-se 8 GB |
+| A máquina fica sem memória | Vários ambientes ao mesmo tempo (DEV, STG, monitorização, SonarQube) | Nenhum ambiente precisa de outro em cima: `make stop-dev` antes de STG, `make stop-stg stop-infra` antes de PRD; `make security` para o SonarQube no fim. Recomendam-se 8 GB |
 | `forbidden: unable to create new content in namespace ... because it is being terminated` | Uma limpeza anterior deixou o *namespace* a meio da remoção (por exemplo, sem rede no cluster, os *pods* e os volumes não terminam) | Resolvido automaticamente: antes de instalar, `make run-stg` e `make run-prd` esperam que o *namespace* desapareça e, se ficar preso, forçam a saída dos *pods* e dos volumes |
-| `[sudo] password for ...` | Não vem do projeto: nenhum comando o usa | Confirmar que está a correr a versão atual |
+| `[sudo] password for ...` | O `make` vai instalar, uma única vez, o serviço que liga e para o MicroK8s (secção 3.5); a mensagem anterior explica-o | Introduzir a palavra-passe do utilizador. Só volta a aparecer se o serviço for removido |
+| `still copying (... this step is limited by the disk speed)` durante vários minutos | Primeira cópia de uma imagem para o cluster num disco lento (por exemplo, disco virtual do VirtualBox) | Só acontece na primeira cópia de cada imagem: as seguintes são saltadas. No VirtualBox, ativar *Use Host I/O Cache* no controlador do disco pode ajudar |
+| `cpu: <unknown>/70%` no HPA | O `metrics-server` ainda está a arrancar (o `make` não espera por ele) | Normal: o HPA mantém 1 réplica e começa a medir quando o `metrics-server` ficar pronto |
 | `plugin type="calico" failed (add): ... connection is unauthorized: Unauthorized` e *pods* presos em `ContainerCreating` | O *token* que a rede do cluster (Calico) usa expirou: MicroK8s instalado há muito tempo, VM restaurada de um *snapshot* ou relógio desacertado | Resolvido automaticamente: `make run-stg` deteta o erro, reinicia o `calico-node` (que gera um *token* novo) e continua. `make run-prd` faz o mesmo |
-| `... não ficou pronto em 600 s` ao preparar o cluster | A rede, o DNS ou o armazenamento não arranca (falta de recursos, ou sem Internet para descarregar as imagens) | O comando mostra o estado do nó, os *pods* e os eventos de `kube-system`. Confirmar a hora da máquina (`timedatectl`); `microk8s inspect` gera o relatório completo |
-| `não está no grupo microk8s` | O utilizador não pertence ao grupo `microk8s` | `sudo usermod -aG microk8s $USER` e iniciar nova sessão (secção 3.3) |
+| `... not ready after 600 s` ao preparar o cluster | A rede, o DNS ou o armazenamento não arranca (falta de recursos, ou sem Internet para descarregar as imagens) | O comando mostra o estado do nó, os *pods* e os eventos de `kube-system`. Confirmar a hora da máquina (`timedatectl`); `microk8s inspect` gera o relatório completo |
+| `is not in the microk8s group` | O utilizador não pertence ao grupo `microk8s` | `sudo usermod -aG microk8s $USER` e iniciar nova sessão (secção 3.3) |
 
 
 
@@ -421,14 +441,24 @@ Os testes de vulnerabilidades não precisam do ambiente a correr: analisam o có
 
 | Comando | Ferramentas | Incluído em |
 |---|---|---|
-| `make security-deps` | pip-audit e Trivy às dependências Python (`tests/security`) | `make security` |
-| `make security-images` | Trivy às imagens construídas (`stg` e `main`); salta se ainda não houver imagens | `make security` |
+| `make security-pip-audit` | pip-audit às dependências Python de cada serviço | `make security` |
+| `make security-trivy` | Trivy às mesmas dependências, com a base de dados do Trivy | `make security` |
 | `make sonar` | SonarQube ao código Python | `make security` |
-| `make security` | `security-deps`, `sonar` e `security-images`. Só precisa do Docker: não é preciso nenhum ambiente nem o cluster em cima | `make test-dev` e pipeline |
+| `make security-images` | Trivy às imagens construídas (`stg` e `main`); salta se ainda não houver imagens | `make security` |
+| `make security` | Todos os anteriores. Só precisa do Docker: não é preciso nenhum ambiente nem o cluster em cima. Está separado dos testes unitários (`make test-dev`) e de integração (`make test-stg`) | Pipeline |
 
-Os relatórios de cada execução ficam em `tests/security/reports/`. Os resultados atuais e as vulnerabilidades corrigidas estão documentados em [`tests/security/RESULTADOS.md`](tests/security/RESULTADOS.md): 0 vulnerabilidades nas dependências e nas imagens, e 0 *issues* no SonarQube.
+`make security` apaga os relatórios anteriores, corre todas as ferramentas, mesmo que uma falhe, e termina com um resumo (`✓`/`✗` por ferramenta) e a lista dos relatórios. Cada ferramenta grava o seu ficheiro em `tests/security/reports/`:
 
-O SonarQube corre em Docker (serviço `sonarqube` do `docker-compose.yml`, no *profile* `sonar`, que o `make run-dev` não arranca), com a memória limitada a cerca de 1,5 GB. Aplica o *quality gate* **Segurança**, que falha com qualquer problema de segurança no código, e é parado no fim da análise. Em STG não corre, porque o código é o mesmo que já foi analisado em DEV e o servidor não cabe em memória ao lado do cluster. Uma linha assinalada com `# NOSONAR` é excluída da análise, o que se aplica apenas à opção `--insecure` de `scripts/demo.py` (certificado autoassinado de PRD). `make sonar-up` abre o painel e `make clean-sonar` remove o servidor.
+| Ferramenta | Relatório |
+|---|---|
+| pip-audit | `pip-audit_<serviço>_<ficheiro de dependências>.txt` |
+| Trivy (dependências) | `trivy_dependencies.txt` |
+| Trivy (imagens) | `trivy_image_<imagem>.txt` |
+| SonarQube | `sonarqube.txt` |
+
+Os resultados atuais e as vulnerabilidades corrigidas estão documentados em [`tests/security/RESULTADOS.md`](tests/security/RESULTADOS.md): 0 vulnerabilidades nas dependências e nas imagens, e 0 *issues* no SonarQube.
+
+O SonarQube corre em Docker (serviço `sonarqube` do `docker-compose.yml`, no *profile* `sonar`, que o `make run-dev` não arranca), com a memória limitada a cerca de 1,5 GB. Aplica o *quality gate* **Security**, que falha com qualquer problema de segurança no código, e é parado no fim da análise. Em STG não corre, porque o código é o mesmo que já foi analisado em DEV e o servidor não cabe em memória ao lado do cluster. Uma linha assinalada com `# NOSONAR` é excluída da análise, o que se aplica apenas à opção `--insecure` de `scripts/demo.py` (certificado autoassinado de PRD). `make sonar-up` abre o painel e `make clean-sonar` remove o servidor.
 
 ### 10.3 Pipeline de entrega contínua
 
@@ -447,7 +477,7 @@ A análise, a construção e os testes decorrem na infraestrutura do GitHub. Os 
 O *runner* só precisa dos grupos `docker` e `microk8s`: nenhum passo do pipeline usa `sudo`. Com o serviço da secção 3.5 instalado, o pipeline liga o MicroK8s se estiver parado.
 
 1. Instalar o *runner* ([instruções do GitHub](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/adding-self-hosted-runners)) com o mesmo utilizador que pertence aos grupos `docker` e `microk8s` (secção 3.3).
-2. Instalar nessa máquina o serviço que liga e para o MicroK8s (secção 3.5).
+2. Instalar nessa máquina o serviço que liga e para o MicroK8s (secção 3.5): o pipeline não tem terminal para pedir a palavra-passe.
 3. Criar no repositório (*Settings → Environments*) os *environments* `dev`, `staging`, `production` (com aprovação manual) e `production-postdeploy`, com estes *secrets*:
 
    | *Environment* | *Secrets* | Para quê |
@@ -514,6 +544,7 @@ As variáveis do `Makefile` podem ser definidas na linha de comandos, sem altera
 ├── helm/                   chart único · values-staging.yaml · values-production.yaml
 ├── k8s/                    observability/ (Prometheus e Grafana de STG) · ingress/ (Ingress NGINX de PRD, versão fixa)
 ├── scripts/                microk8s.sh (prepara e limpa o cluster, sem root) · progress.sh (progresso das esperas)
+│                           build-images.sh (build em paralelo) · trivy-db.sh (base de dados do Trivy, no pipeline)
 │                           instalar-servico-microk8s.sh (preparação da máquina) · demo.py · get_token.py
 ├── docs/                   passo-8.md · HLD de PRD (20261110-HLDProjetoFinal-DevOps.drawio.png), de DEV e de STG
 │   ├── Fotos/              capturas de ecrã de cada passo da execução
