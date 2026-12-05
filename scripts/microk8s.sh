@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Prepara e limpa o MicroK8s só com as permissões do grupo microk8s.
+# Prepara e limpa o MicroK8s com as permissões do grupo microk8s (só ligar e parar precisam de sudo).
 #
 #   - os addons são os manifestos que vêm com o MicroK8s, aplicados com kubectl;
 #   - as imagens são carregadas pelo socket do containerd, que o grupo microk8s pode usar.
-# Ligar e parar o MicroK8s é pedido ao serviço do systemd instalado por instalar-servico-microk8s.sh,
-# através de um socket que só o grupo do MicroK8s pode usar. Se o serviço ainda não existir, o make
-# instala-o na primeira vez (é o único passo com sudo, e é explicado antes de pedir a password).
+# O MicroK8s é um pré-requisito: o projeto não o instala. Se estiver parado, liga-o com "sudo microk8s start"
+# (o único passo com sudo: o Ubuntu só deixa o root ligar e parar o MicroK8s), explicado antes de o pedir.
 #
 # Mensagens em inglês e sem acentos (pedido do professor); comentários em português.
 #
-# Uso: microk8s.sh up | stop | service-ok | addons | ingress | remove-addons | wipe | load IMAGEM... | images | rmi IMAGEM
+# Uso: microk8s.sh up | stop | addons | ingress | remove-addons | wipe | load IMAGEM... | images | rmi IMAGEM
 #      | prune | dns-fallback
 set -euo pipefail
 
@@ -53,6 +52,7 @@ diagnose() {
     echo "----- diagnostics -----"
     k get nodes -o wide --request-timeout=10s || true
     k get pods -n $SYS -o wide --request-timeout=10s || true
+    k get lease kube-controller-manager -n $SYS --request-timeout=10s || true
     k get events --request-timeout=10s -n $SYS --sort-by=.lastTimestamp 2>/dev/null | tail -15 || true
 }
 
@@ -86,74 +86,36 @@ wait_running() { # <limite em s>: 1 se não responder a tempo, com progresso
     done
 }
 
-SERVICE_SOCKET=/run/projeto-final-microk8s.sock
-
-service_ok() { [ -w $SERVICE_SOCKET ] && systemctl is-active --quiet projeto-final-microk8s.socket; }
-
-service() { # start | stop: pede ao serviço e mostra o progresso
-    local tmp pid start=$SECONDS t
-    tmp=$(mktemp)
-    python3 - "$SERVICE_SOCKET" "$1" >"$tmp" 2>&1 <<'PY' &
-import socket, sys
-s = socket.socket(socket.AF_UNIX)
-s.settimeout(420)
-s.connect(sys.argv[1])
-s.sendall((sys.argv[2] + "\n").encode())
-print(s.makefile().read().strip() or "error: no answer from the service")
-PY
-    pid=$!
-    while kill -0 $pid 2>/dev/null; do
-        sleep 1
-        t=$((SECONDS - start))
-        [ $((t % 10)) -ne 0 ] || [ $t = 0 ] || echo "    $(now) waiting: MicroK8s $1 ($t s, limit 420 s)"
-    done
-    wait $pid || true
-    if [ "$(cat "$tmp")" = ok ]; then rm -f "$tmp"; return 0; fi
-    echo "✗ The service answered: $(tail -1 "$tmp")" >&2
-    rm -f "$tmp"
-    return 1
-}
-
-manual_setup() {
-    echo "  An administrator can do it once, in the project folder:"
-    echo "      sudo bash scripts/instalar-servico-microk8s.sh"
-    die "Instructions in the README, section 3.5. Then run the make command again."
-}
-
-# Sem o serviço, o make instala-o (uma única vez): é o único passo que precisa de sudo, e diz-se porquê
-need_service() {
-    service_ok && return
-    echo "===== [K8S] $1: one-time machine setup ====="
-    echo "  Ubuntu only lets administrators start and stop MicroK8s. This installs a small system service"
-    echo "  (scripts/instalar-servico-microk8s.sh) so that make can do it from now on, without passwords."
-    echo "  It is the only step that uses sudo, and it runs once per machine."
-    if sudo -n true 2>/dev/null; then
-        sudo bash "$HERE/instalar-servico-microk8s.sh" || manual_setup
-    elif [ -t 0 ] && id -nG | grep -qwE 'sudo|admin|wheel'; then
+# Ligar e parar o MicroK8s: o Ubuntu só o permite ao root, por isso é o único passo com sudo. Corre-se o
+# comando do próprio MicroK8s, mostrado antes, e diz-se porquê. Não se instala nada na máquina.
+as_root() { # start | stop
+    local cmd="sudo microk8s $1"
+    echo "  Ubuntu only lets administrators start and stop MicroK8s, so this step uses sudo."
+    echo "  command: $cmd"
+    # Sem password (sudo sem password, ou uma regra do administrador para estes dois comandos): segue sozinho
+    sudo -n microk8s "$1" 2>/dev/null && return
+    if [ -t 0 ]; then
         echo "  sudo will ask for the password of $(id -un):"
-        sudo bash "$HERE/instalar-servico-microk8s.sh" || manual_setup
-    else
-        echo "  ✗ The user $(id -un) cannot use sudo here (or there is no terminal to type the password)."
-        manual_setup
+        sudo microk8s "$1" && return
     fi
-    service_ok || manual_setup
+    echo "✗ Could not run: $cmd" >&2
+    echo "  Run it in a terminal (or ask an administrator to), then run the make command again." >&2
+    exit 1
 }
 
 up() {
-    [ -d $SNAP ] || die "MicroK8s is not installed (README, section 3.4)"
+    [ -d $SNAP ] || die "MicroK8s is not installed: it is a prerequisite (README, section 3.4)"
     [ -r $DATA/args/kubelet ] || die "The user $(id -un) is not in the microk8s group (README, section 3.3). After adding it, start a new session."
     if running; then return; fi
     # Com os processos a correr pode estar só a acabar de arrancar: espera-se antes de o reiniciar
     if [ ! -e $DATA/var/lock/stopped.lock ] && pgrep -x kubelite >/dev/null; then
         if services_up && wait_running 90; then echo "  ✓ MicroK8s is answering"; return; fi
-        need_service "MicroK8s is running but not answering"
         echo "===== [K8S] $(now) MicroK8s is not answering: restarting it ====="
-        service stop || die "Could not stop MicroK8s"
+        as_root stop
     else
-        need_service "MicroK8s is stopped"
         echo "===== [K8S] $(now) MicroK8s is stopped: starting it (usually 1-2 min) ====="
     fi
-    service start || die "Could not start MicroK8s (journalctl -u 'projeto-final-microk8s@*')"
+    as_root start
     wait_running 300 || { diagnose; die "MicroK8s did not answer within 300 s"; }
     echo "  ✓ MicroK8s is answering"
 }
@@ -163,9 +125,8 @@ stop_cluster() {
         echo "  MicroK8s is already stopped"
         return
     fi
-    need_service "MicroK8s is running"
     echo "===== [K8S] $(now) Stopping MicroK8s (up to 1 min; data is kept) ====="
-    service stop || die "Could not stop MicroK8s"
+    as_root stop
     echo "  ✓ MicroK8s stopped. make run-stg / run-prd start it again, and so does a machine restart"
 }
 
@@ -235,6 +196,13 @@ node_reported() { # o kubelet já deu sinal de vida depois de ter arrancado, há
     age=$(lease_age) && [ "$age" -lt "$(($(date +%s) - $1))" ]
 }
 
+controllers_active() { # o kube-controller-manager já assumiu funções depois do arranque, há <n> segundos?
+    local t
+    t=$(K_TIMEOUT=10 k get lease kube-controller-manager -n $SYS --request-timeout=8s \
+        -o jsonpath='{.spec.renewTime}' 2>/dev/null) && [ -n "$t" ] || return 1
+    [ "$(date -d "$t" +%s)" -ge "$1" ]
+}
+
 # Logo depois de um arranque, o cluster ainda mostra o estado ANTIGO dos pods ("Ready"), mesmo que a rede e
 # o DNS não funcionem. Reiniciam-se os componentes do sistema para que as esperas seguintes sejam fiáveis.
 refresh_after_start() {
@@ -244,9 +212,12 @@ refresh_after_start() {
     started=$(($(date +%s) - up_for))
     echo "  MicroK8s has just started: checking the network and DNS from scratch"
     wait_for "node reporting" 420 node_reported "$started"
+    # Os reinícios só são feitos pelos controladores do Kubernetes. Depois de um arranque, numa máquina lenta,
+    # podem demorar minutos a voltar a funcionar: pedir um reinício antes disso só fazia esperar sem progresso.
+    wait_for "Kubernetes controllers" 600 controllers_active "$started"
     k rollout restart daemonset/calico-node -n $SYS >/dev/null 2>&1 || true
     sleep 2
-    ! k get daemonset/calico-node -n $SYS >/dev/null 2>&1 || wait_for "network renewed" 300 ds_ready calico-node $SYS
+    ! k get daemonset/calico-node -n $SYS >/dev/null 2>&1 || wait_for "network renewed" 600 ds_ready calico-node $SYS
     for d in coredns hostpath-provisioner metrics-server; do
         k rollout restart "deployment/$d" -n $SYS >/dev/null 2>&1 || true
     done
@@ -376,7 +347,6 @@ shift || true
 case $cmd in
     up) up ;;
     stop) stop_cluster ;;
-    service-ok) service_ok ;;
     addons) addons ;;
     ingress) ingress ;;
     remove-addons) remove_addons ;;
@@ -386,5 +356,5 @@ case $cmd in
     rmi) ctr images rm "$@" ;;
     prune) prune ;;
     dns-fallback) dns_fallback ;;
-    *) sed -n '2,14p' "$0"; exit 2 ;;
+    *) sed -n '2,13p' "$0"; exit 2 ;;
 esac
