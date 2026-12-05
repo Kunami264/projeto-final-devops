@@ -289,9 +289,7 @@ check: ## Checks the machine prerequisites and permissions (run it before the fi
 		else echo "  ✗ MicroK8s missing: install it (README, section 3.4)"; ok=0; fi; \
 		if [ ! -r /var/snap/microk8s/current/args/kubelet ]; then echo "  ✗ the user $$USER cannot use MicroK8s: add it to the microk8s group (README, section 3.3)"; ok=0; \
 		elif timeout 10 $(KUBECTL) get --raw=/readyz >/dev/null 2>&1; then echo "  ✓ MicroK8s running and available to the user"; \
-		else echo "  ✓ MicroK8s stopped: the make commands start it"; fi; \
-		if $(MK8S) service-ok; then echo "  ✓ make can start and stop MicroK8s"; \
-		else echo "  ! make will install its MicroK8s service the first time it needs it (sudo, once; README, section 3.5)"; fi; \
+		else echo "  ✓ MicroK8s stopped: the make commands start it with 'sudo microk8s start' (asks for the password)"; fi; \
 	else need kind "https://kind.sigs.k8s.io/"; need kubectl "https://kubernetes.io/docs/tasks/tools/"; fi; \
 	if [ -r /proc/meminfo ]; then \
 		mem=$$(awk '/MemTotal/ {printf "%d", $$2/1024/1024 + 0.5}' /proc/meminfo); \

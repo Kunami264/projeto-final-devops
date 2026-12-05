@@ -1,6 +1,7 @@
 # Teste de arquitetura: confirma que a aplicação constrói e corre em x86_64 (o desenvolvimento é
 # feito em ARM). Numa máquina Ubuntu 24.04 x86_64 limpa, sobe STG e PRD com o Makefile, limpa tudo e
-# volta a subir PRD, sempre com um utilizador que só pertence aos grupos docker e microk8s (sem sudo).
+# volta a subir PRD, sempre com um utilizador que só pertence aos grupos docker e microk8s (sem sudo, exceto para
+# "microk8s start" e "microk8s stop").
 name: Teste x86
 
 on:
@@ -22,7 +23,8 @@ jobs:
     timeout-minutes: 60
     env:
       # O sudo aqui é do runner do GitHub: instala os programas e muda para o utilizador de teste.
-      # Corre o make como o utilizador "prof", que não tem sudo: qualquer pedido de sudo faz falhar o teste
+      # Corre o make como o utilizador "prof", sem sudo além de "microk8s start" e "microk8s stop": qualquer outro
+      # pedido de sudo faz falhar o teste
       # O /etc/environment do runner aponta XDG_CONFIG_HOME para /home/runner, que o "prof" não pode ler (o Helm falhava)
       PROF: sudo -iu prof env -u XDG_CONFIG_HOME make -C /home/prof/ProjetoFinal
     steps:
@@ -44,7 +46,9 @@ jobs:
           sudo useradd -m -s /bin/bash -G docker,microk8s prof
           sudo cp -r "$GITHUB_WORKSPACE" /home/prof/ProjetoFinal
           sudo chown -R prof:prof /home/prof/ProjetoFinal
-          sudo bash /home/prof/ProjetoFinal/scripts/instalar-servico-microk8s.sh
+          # Sem terminal não há como escrever a password: o administrador deixa o "prof" correr só estes dois comandos
+          echo 'prof ALL=(root) NOPASSWD: /snap/bin/microk8s start, /snap/bin/microk8s stop' | sudo tee /etc/sudoers.d/prof-microk8s
+          sudo chmod 440 /etc/sudoers.d/prof-microk8s
 
       - name: run-prd sem requisitos indica o que correr
         run: |
