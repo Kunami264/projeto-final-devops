@@ -696,3 +696,15 @@ jobs:
           set -euo pipefail
           shred -u kubeconfig-prd.yaml kubeconfig-make.yaml secret-values.yaml 2>/dev/null || \
             rm -f kubeconfig-prd.yaml kubeconfig-make.yaml secret-values.yaml
+
+  # Só corre se o deploy e os health-checks de PRD tiverem passado: se falharem, PRD fica como está, para diagnóstico.
+  # Para escolher o momento da limpeza, basta exigir aprovação no environment production-postdeploy
+  cleanup:
+    name: Limpeza automática (fim de PRD)
+    needs: deploy-prd
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cleanup.yml
+    with:
+      confirmar: limpar
