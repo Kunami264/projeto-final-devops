@@ -49,9 +49,9 @@ The platform is intended for organisations that need to keep a record of their c
 
 ![Architecture (HLD) — PRD](docs/20261110-HLDProjetoFinal-DevOps.drawio.png)
 
-The main HLD shows the **production environment (PRD)** from the customer's point of view, in five numbered steps:
+The main HLD shows the **production environment (PRD)** from the client's point of view, in five numbered steps:
 
-1. The customer opens `https://10.211.55.4` (the VM's IP) in the browser, or `https://projeto-final.localhost` inside the VM itself, and enters through port **443** (HTTPS), the only open one. Port 80 only redirects to 443. Neither address needs DNS or changes to `/etc/hosts`.
+1. The client opens `https://10.211.55.4` (the VM's IP) in the browser, or `https://projeto-final.localhost` inside the VM itself, and enters through port **443** (HTTPS), the only open one. Port 80 only redirects to 443. Neither address needs DNS or changes to `/etc/hosts`.
 2. The NGINX Ingress terminates HTTPS and forwards the request to the right service: the site (`/`), the customers API (`/users`) or the orders API (`/orders`).
 3. At login (`/auth/token`), the customers API checks the username and password and returns an access token (JWT).
 4. Each API validates the token before responding. The orders API checks the customer with the customers API.
