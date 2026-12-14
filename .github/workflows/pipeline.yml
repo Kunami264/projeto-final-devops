@@ -593,6 +593,7 @@ jobs:
         env:
           AUTH_JWT_SECRET: ${{ secrets.AUTH_JWT_SECRET_PRD }}
           AUTH_ADMIN_PASSWORD: ${{ secrets.AUTH_ADMIN_PASSWORD_PRD }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD_PRD }}
         run: |
           set -euo pipefail
           umask 077
@@ -602,6 +603,11 @@ jobs:
           extra=()
           if [ -n "${AUTH_JWT_SECRET:-}" ]; then extra+=(--set-string "auth.jwtSecret=$AUTH_JWT_SECRET"); fi
           if [ -n "${AUTH_ADMIN_PASSWORD:-}" ]; then extra+=(--set-string "auth.adminPassword=$AUTH_ADMIN_PASSWORD"); fi
+          if [ -n "${POSTGRES_PASSWORD:-}" ]; then
+            extra+=(--set-string "postgres.credentials.password=$POSTGRES_PASSWORD")
+          else
+            echo "::warning::POSTGRES_PASSWORD_PRD is not set: PRD uses the example database password from the repository."
+          fi
 
           # Se o kubelet não tiver o DNS do cluster, os pods recebem-no diretamente (como no Makefile)
           dns_ip=$(KUBECTL="microk8s kubectl" bash scripts/microk8s.sh dns-fallback)
