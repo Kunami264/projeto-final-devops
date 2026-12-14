@@ -80,7 +80,7 @@ jobs:
 
       - name: Guardar os relatórios de vulnerabilidades
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: relatorios-seguranca
           path: tests/security/reports/
@@ -136,7 +136,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Configurar QEMU para imagens ARM64
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Configurar Docker Buildx
         uses: docker/setup-buildx-action@v4
