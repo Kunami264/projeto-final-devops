@@ -1,143 +1,143 @@
-# Plataforma de Gestão de Clientes e Encomendas
+# Customer and Order Management Platform
 
-Solução de gestão de clientes e encomendas baseada em microsserviços, com entrega contínua em três ambientes (DEV, STG e PRD), autenticação centralizada e monitorização integrada.
+A customer and order management solution built on microservices, with continuous delivery across three environments (DEV, STG and PRD), centralised authentication and built-in monitoring.
 
-O presente documento descreve a solução e o procedimento de instalação, utilização e manutenção em cada ambiente.
+This document describes the solution and how to install, use and maintain it in each environment.
 
-- [1. Descrição da solução](#1-descrição-da-solução)
-- [2. Arquitetura](#2-arquitetura)
-- [3. Pré-requisitos e permissões](#3-pré-requisitos-e-permissões)
-- [4. Instalação e execução](#4-instalação-e-execução)
-- [5. Acessos e credenciais](#5-acessos-e-credenciais)
-- [6. Utilização do site de gestão](#6-utilização-do-site-de-gestão)
-- [7. Monitorização](#7-monitorização)
-- [8. Paragem e limpeza](#8-paragem-e-limpeza)
-- [9. Resolução de problemas](#9-resolução-de-problemas)
-- [10. Referência técnica](#10-referência-técnica)
-- [11. Considerações para utilização em produção real](#11-considerações-para-utilização-em-produção-real)
+- [1. Solution overview](#1-solution-overview)
+- [2. Architecture](#2-architecture)
+- [3. Prerequisites and permissions](#3-prerequisites-and-permissions)
+- [4. Installation and execution](#4-installation-and-execution)
+- [5. Access and credentials](#5-access-and-credentials)
+- [6. Using the management site](#6-using-the-management-site)
+- [7. Monitoring](#7-monitoring)
+- [8. Stopping and cleaning up](#8-stopping-and-cleaning-up)
+- [9. Troubleshooting](#9-troubleshooting)
+- [10. Technical reference](#10-technical-reference)
+- [11. Considerations for real production use](#11-considerations-for-real-production-use)
 
 ---
 
-## 1. Descrição da solução
+## 1. Solution overview
 
-A plataforma destina-se a organizações que necessitam de registar os seus clientes e as respetivas encomendas. Disponibiliza:
+The platform is intended for organisations that need to keep a record of their customers and orders. It provides:
 
-- um **site de gestão** (backoffice), no qual os funcionários criam, consultam, editam e apagam clientes e encomendas;
-- uma **API REST**, com respostas em JSON, que permite a integração com outras aplicações (loja online, aplicação móvel).
+- a **management site** (back office), where staff create, view, edit and delete customers and orders;
+- a **REST API**, with JSON responses, for integration with other applications (online shop, mobile app).
 
-### Benefícios
+### Benefits
 
-| Benefício | Como é assegurado |
+| Benefit | How it is achieved |
 |---|---|
-| Entregas rápidas e controladas | Cada alteração é analisada, testada e publicada automaticamente pela ordem DEV → STG → PRD. Pelo pipeline, a versão que chega a produção é exatamente a que foi validada em STG |
-| Disponibilidade e escalabilidade | Em produção, cada serviço arranca com uma réplica (cabe numa VM pequena) e as duas API escalam automaticamente em função da carga, até 6 réplicas |
-| Proteção dos dados | Em produção existe um único ponto de entrada, em HTTPS, e todas as operações exigem autenticação e a permissão adequada |
-| Deteção precoce de problemas | Análise de vulnerabilidades do código, das dependências e das imagens antes de cada entrega; métricas e alertas em tempo real em DEV e STG; rastreio de pedidos entre serviços em DEV |
-| Reprodutibilidade | Cada ambiente é criado com dois comandos e totalmente removido com um |
+| Fast, controlled deliveries | Every change is scanned, tested and released automatically in the order DEV → STG → PRD. With the pipeline, the version that reaches production is exactly the one validated in STG |
+| Availability and scalability | In production, each service starts with one replica (it fits in a small VM) and the two APIs scale automatically with the load, up to 6 replicas |
+| Data protection | Production has a single entry point, over HTTPS, and every operation requires authentication and the right permission |
+| Early problem detection | Vulnerability scans of the code, the dependencies and the images before each delivery; real-time metrics and alerts in DEV and STG; request tracing between services in DEV |
+| Reproducibility | Each environment is created with two commands and fully removed with one |
 
-### Ambientes
+### Environments
 
-| Ambiente | Plataforma | Finalidade |
+| Environment | Platform | Purpose |
 |---|---|---|
-| **DEV** | Docker Compose | Desenvolvimento, testes unitários e testes de vulnerabilidades do código |
-| **STG** | Kubernetes (MicroK8s), *namespace* `staging` | Validação: testes de integração e *smoke*, com monitorização (Prometheus e Grafana). As imagens aprovadas podem ser promovidas para PRD sem novo *build* |
-| **PRD** | Kubernetes (MicroK8s), *namespace* `production` | Exploração, em HTTPS. Sobe sozinho: só a aplicação e o Ingress, sem STG nem monitorização no cluster |
+| **DEV** | Docker Compose | Development, unit tests and code vulnerability tests |
+| **STG** | Kubernetes (MicroK8s), `staging` namespace | Validation: integration and smoke tests, with monitoring (Prometheus and Grafana). Approved images can be promoted to PRD without a new build |
+| **PRD** | Kubernetes (MicroK8s), `production` namespace | Live operation, over HTTPS. It starts on its own: only the application and the Ingress, with neither STG nor monitoring in the cluster |
 
 ---
 
-## 2. Arquitetura
+## 2. Architecture
 
-![Arquitetura (HLD) — PRD](docs/20261110-HLDProjetoFinal-DevOps.drawio.png)
+![Architecture (HLD) — PRD](docs/20261110-HLDProjetoFinal-DevOps.drawio.png)
 
-O HLD principal mostra o ambiente de **produção (PRD)** na perspetiva do cliente, em cinco passos numerados:
+The main HLD shows the **production environment (PRD)** from the customer's point of view, in five numbered steps:
 
-1. O cliente abre `https://10.211.55.4` (o IP da VM) no browser, ou `https://projeto-final.localhost` dentro da própria VM, e entra pela porta **443** (HTTPS), a única aberta. A porta 80 apenas redireciona para a 443. Nenhum dos endereços precisa de DNS nem de alterar o `/etc/hosts`.
-2. O Ingress NGINX termina o HTTPS e entrega o pedido ao serviço certo: o site (`/`), a API de clientes (`/users`) ou a API de encomendas (`/orders`).
-3. No login (`/auth/token`), a API de clientes confirma o utilizador e a password e devolve um token de acesso (JWT).
-4. Cada API valida o token antes de responder. A API de encomendas confirma o cliente na API de clientes.
-5. Os dados ficam no PostgreSQL, em volume persistente.
+1. The customer opens `https://10.211.55.4` (the VM's IP) in the browser, or `https://projeto-final.localhost` inside the VM itself, and enters through port **443** (HTTPS), the only open one. Port 80 only redirects to 443. Neither address needs DNS or changes to `/etc/hosts`.
+2. The NGINX Ingress terminates HTTPS and forwards the request to the right service: the site (`/`), the customers API (`/users`) or the orders API (`/orders`).
+3. At login (`/auth/token`), the customers API checks the username and password and returns an access token (JWT).
+4. Each API validates the token before responding. The orders API checks the customer with the customers API.
+5. The data is stored in PostgreSQL, on a persistent volume.
 
-As APIs e a base de dados não têm porta aberta para fora, e as NetworkPolicies só permitem as ligações desenhadas. Cada ambiente tem o seu próprio HLD, todos no formato praticado nas aulas (M2-11): o servidor Ubuntu, a rede em tubo com a sub-rede, os contentores ou *pods* ligados à rede, as etiquetas de portas (VM : destino), a NAT e o painel *Network Info*. As portas de DEV estão a amarelo, as de STG a azul e as de PRD a vermelho, e os números 1 a 5 marcam nas peças os passos do percurso.
+The APIs and the database have no port open to the outside, and the NetworkPolicies only allow the connections shown in the diagram. Each environment has its own HLD, all in the format used in class (M2-11): the Ubuntu server, the network drawn as a pipe with its subnet, the containers or pods attached to the network, the port labels (VM : target), the NAT and the *Network Info* panel. DEV ports are in yellow, STG ports in blue and PRD ports in red, and the numbers 1 to 5 mark the steps of the path on each component.
 
-**DEV — Docker Compose** (acesso por `localhost`; rede `app-network` `172.30.10.0/24`, SonarQube na `sonar-network` `172.30.20.0/24`):
+**DEV — Docker Compose** (accessed through `localhost`; `app-network` `172.30.10.0/24`, SonarQube on `sonar-network` `172.30.20.0/24`):
 
-![HLD de DEV](docs/20261110-HLDProjetoFinal-DevOps-DEV.drawio.png)
+![DEV HLD](docs/20261110-HLDProjetoFinal-DevOps-DEV.drawio.png)
 
-**STG — Kubernetes (MicroK8s)** (acesso só dentro da VM, por *port-forward* em `127.0.0.1`):
+**STG — Kubernetes (MicroK8s)** (accessible only inside the VM, through port-forwards on `127.0.0.1`):
 
-![HLD de STG](docs/20261110-HLDProjetoFinal-DevOps-STG.drawio.png)
+![STG HLD](docs/20261110-HLDProjetoFinal-DevOps-STG.drawio.png)
 
-Tudo corre numa VM Ubuntu 24.04 (`10.211.55.4`). Os ficheiros `.drawio.png` são ao mesmo tempo a imagem e o diagrama editável (abrem-se diretamente no draw.io). O processo de implementação, as decisões de design e as ferramentas e bibliotecas utilizadas estão descritos no documento [`docs/passo-8.md`](docs/passo-8.md).
+Everything runs on one Ubuntu 24.04 VM (`10.211.55.4`). The `.drawio.png` files are both the image and the editable diagram (they open directly in draw.io). The implementation process, the design decisions and the tools and libraries used are described in [`docs/passo-8.md`](docs/passo-8.md) (in Portuguese).
 
-| Componente | Função |
+| Component | Role |
 |---|---|
-| **web** | Site de gestão, servido por nginx |
-| **service-users** | API de clientes (FastAPI); faz também o login e emite os *tokens* JWT |
-| **service-orders** | API de encomendas (FastAPI); valida cada cliente junto do `service-users` |
-| **PostgreSQL** | Base de dados, com armazenamento persistente |
-| **Prometheus** | Recolha de métricas (DEV e STG) |
-| **Grafana** | Painéis e alertas (DEV e STG) |
-| **Jaeger** | Rastreio distribuído (OpenTelemetry), apenas em DEV |
-| **SonarQube** | Análise de vulnerabilidades e qualidade do código Python (servidor local em Docker) |
-| **pip-audit** e **Trivy** | Análise de vulnerabilidades das dependências Python e das imagens Docker |
+| **web** | Management site, served by nginx |
+| **service-users** | Customers API (FastAPI); also handles login and issues the JWT tokens |
+| **service-orders** | Orders API (FastAPI); validates each customer with `service-users` |
+| **PostgreSQL** | Database, with persistent storage |
+| **Prometheus** | Metrics collection (DEV and STG) |
+| **Grafana** | Dashboards and alerts (DEV and STG) |
+| **Jaeger** | Distributed tracing (OpenTelemetry), DEV only |
+| **SonarQube** | Vulnerability and quality analysis of the Python code (local server in Docker) |
+| **pip-audit** and **Trivy** | Vulnerability scans of the Python dependencies and the Docker images |
 
-No cluster, as ferramentas de monitorização residem no *namespace* `observability` e monitorizam apenas STG: PRD não tem observabilidade (nem métricas, nem rastreio).
+In the cluster, the monitoring tools live in the `observability` namespace and only monitor STG: PRD has no observability (neither metrics nor tracing).
 
 ---
 
-## 3. Pré-requisitos e permissões
+## 3. Prerequisites and permissions
 
-A solução foi validada em Ubuntu 22.04, 24.04 e 26.04 (secção 3.1). Antes do primeiro `make build-dev`, o comando seguinte verifica a máquina e indica, para cada falha, a secção que a resolve:
+The solution has been validated on Ubuntu 22.04, 24.04 and 26.04 (section 3.1). Before the first `make build-dev`, the following command checks the machine and, for each failure, points to the section that fixes it:
 
 ```bash
 make check
 ```
 
-### 3.1 Máquina
+### 3.1 Machine
 
-| Recurso | Mínimo | Observações |
+| Resource | Minimum | Notes |
 |---|---|---|
-| Memória | 8 GB (com PRD sozinho, a máquina de teste de 8 GB usou cerca de 1,6 GB) | Cada ambiente sobe sozinho e nenhum precisa de outro em cima. Os *builds* e os testes unitários e de segurança só precisam do Docker, sem nenhum ambiente a correr |
-| CPU | 4 núcleos | Com 2 núcleos funciona, mais devagar |
-| Disco livre | 30 GB | Imagens Docker, imagens do cluster e volumes |
-| Arquitetura | x86_64 ou arm64 | As imagens usadas existem para as duas arquiteturas. Funciona em VM (por exemplo VirtualBox ou Parallels com Ubuntu 24.04) ou em PC físico; não é preciso *nested virtualization*. `make check` mostra a arquitetura e o tipo de virtualização |
-| Relógio | Sincronizado (NTP) | Uma hora errada invalida os *tokens* do cluster e da aplicação: `sudo timedatectl set-ntp true` |
-| Rede | Acesso à Internet | Descarregamento de imagens (Docker Hub, quay.io, registry.k8s.io, GHCR) e da base de dados de vulnerabilidades do Trivy |
+| Memory | 8 GB (with PRD alone, the 8 GB test machine used about 1.6 GB) | Each environment starts on its own and none needs another one running. The builds and the unit and security tests only need Docker, with no environment running |
+| CPU | 4 cores | It works with 2 cores, more slowly |
+| Free disk space | 30 GB | Docker images, cluster images and volumes |
+| Architecture | x86_64 or arm64 | The images used exist for both architectures. It works in a VM (for example VirtualBox or Parallels with Ubuntu 24.04) or on a physical PC; nested virtualisation is not needed. `make check` shows the architecture and the type of virtualisation |
+| Clock | Synchronised (NTP) | A wrong time invalidates the cluster and application tokens: `sudo timedatectl set-ntp true` |
+| Network | Internet access | Download of images (Docker Hub, quay.io, registry.k8s.io, GHCR) and of the Trivy vulnerability database |
 
-O projeto é desenvolvido em ARM e STG e PRD foram testados nessa arquitetura em Ubuntu 22.04 (MicroK8s 1.30), 24.04 (1.33 e 1.35) e 26.04 (1.36, com o `sudo-rs`): construir, subir, testar, parar e voltar a ligar o cluster, reiniciar a máquina e limpar. O *workflow* `.github/workflows/e2e-x86.yml` confirma que também corre em x86_64: numa máquina Ubuntu 24.04 limpa, com um utilizador nos grupos `docker` e `microk8s` e **sem `sudo`**, exceto para `microk8s start` e `microk8s stop`, sobe e valida STG, para o cluster, sobe PRD, corre `make clean` e volta a subir PRD.
+The project is developed on ARM, and STG and PRD have been tested on that architecture on Ubuntu 22.04 (MicroK8s 1.30), 24.04 (1.33 and 1.35) and 26.04 (1.36, with `sudo-rs`): build, start, test, stop and restart the cluster, reboot the machine and clean up. The `.github/workflows/e2e-x86.yml` workflow confirms that it also runs on x86_64: on a clean Ubuntu 24.04 machine, with a user in the `docker` and `microk8s` groups and **without `sudo`**, except for `microk8s start` and `microk8s stop`, it starts and validates STG, stops the cluster, starts PRD, runs `make clean` and starts PRD again.
 
-### 3.2 Programas
+### 3.2 Software
 
-São pré-requisitos: o projeto usa-os, mas não os instala nem os atualiza (o `make check` confirma que existem). A instalação de cada um é a do respetivo fornecedor, que pode mudar com as versões; os comandos abaixo são os de Ubuntu, à data.
+These are prerequisites: the project uses them but neither installs nor updates them (`make check` confirms that they exist). Each one is installed as its vendor describes, which may change between versions; the commands below are the Ubuntu ones at the time of writing.
 
 ```bash
 sudo apt update && sudo apt install -y make git curl openssl psmisc python3 python3-venv
 ```
 
-| Programa | Utilização | Instalação |
+| Software | Used for | Installation |
 |---|---|---|
-| Docker Engine e Compose v2 | DEV, construção das imagens, SonarQube e Trivy | <https://docs.docker.com/engine/install/ubuntu/> (inclui o `docker-compose-plugin`) |
-| MicroK8s | STG e PRD | <https://microk8s.io/docs/getting-started> (no Ubuntu: `sudo snap install microk8s --classic`; ver 3.4) |
-| Helm | Instalação da aplicação no cluster | <https://helm.sh/docs/intro/install/> (no Ubuntu: `sudo snap install helm --classic`) |
-| Python 3.12 ou superior, com `venv` (STG e PRD também funcionam com o 3.10 do Ubuntu 22.04) | Testes e *scripts* (ambiente virtual `.venv`) | `python3` e `python3-venv` (comando acima) |
-| `make`, `git`, `curl`, `openssl`, `fuser` | Comandos do projeto, certificado TLS e *port-forwards* | Comando acima (`fuser` está no pacote `psmisc`) |
+| Docker Engine and Compose v2 | DEV, image builds, SonarQube and Trivy | <https://docs.docker.com/engine/install/ubuntu/> (includes `docker-compose-plugin`) |
+| MicroK8s | STG and PRD | <https://microk8s.io/docs/getting-started> (on Ubuntu: `sudo snap install microk8s --classic`; see 3.4) |
+| Helm | Installing the application in the cluster | <https://helm.sh/docs/intro/install/> (on Ubuntu: `sudo snap install helm --classic`) |
+| Python 3.12 or later, with `venv` (STG and PRD also work with the 3.10 of Ubuntu 22.04) | Tests and scripts (`.venv` virtual environment) | `python3` and `python3-venv` (command above) |
+| `make`, `git`, `curl`, `openssl`, `fuser` | Project commands, TLS certificate and port-forwards | Command above (`fuser` is in the `psmisc` package) |
 
-O Trivy não precisa de ser instalado: corre num contentor (`aquasec/trivy`). O pip-audit e o `pysonar` são instalados no `.venv`.
+Trivy does not need to be installed: it runs in a container (`aquasec/trivy`). pip-audit and `pysonar` are installed in `.venv`.
 
-### 3.3 Permissões do utilizador
+### 3.3 User permissions
 
-| Permissão | Para quê | Como obter |
+| Permission | What for | How to get it |
 |---|---|---|
-| Acesso ao Docker | Todos os comandos `make` usam `docker` diretamente | `sudo usermod -aG docker $USER` e iniciar nova sessão (ou `newgrp docker`) |
-| Acesso ao MicroK8s | Todos os comandos `make` de STG e PRD | `sudo usermod -aG microk8s $USER` e iniciar nova sessão (ou `newgrp microk8s`) |
-| Administrador | Instalar os programas (3.2 e 3.4) e adicionar o utilizador aos dois grupos. Depois, só para ligar e parar o MicroK8s (3.5) | Utilizador com `sudo`, ou o administrador corre `sudo microk8s start` quando o MicroK8s estiver parado |
-| Portas livres | Acesso aos serviços | DEV: 8000–8002, 3000, 9090, 16686, 4317 e 9500 (SonarQube). STG: 8100–8102. Ferramentas do cluster: 3100 e 9190. PRD: 80 e 443 |
+| Docker access | All `make` commands use `docker` directly | `sudo usermod -aG docker $USER` and start a new session (or `newgrp docker`) |
+| MicroK8s access | All STG and PRD `make` commands | `sudo usermod -aG microk8s $USER` and start a new session (or `newgrp microk8s`) |
+| Administrator | Installing the software (3.2 and 3.4) and adding the user to the two groups. After that, only to start and stop MicroK8s (3.5) | A user with `sudo`, or the administrator runs `sudo microk8s start` whenever MicroK8s is stopped |
+| Free ports | Access to the services | DEV: 8000–8002, 3000, 9090, 16686, 4317 and 9500 (SonarQube). STG: 8100–8102. Cluster tools: 3100 and 9190. PRD: 80 and 443 |
 
-`make check` confirma estas permissões antes do primeiro *build*.
+`make check` confirms these permissions before the first build.
 
-### 3.4 MicroK8s (uma única vez)
+### 3.4 MicroK8s (once only)
 
-O MicroK8s é um pré-requisito, como o Docker: o projeto usa-o, mas não o instala nem o atualiza. A instalação é a do fornecedor, que pode mudar com as versões: [documentação do MicroK8s](https://microk8s.io/docs/getting-started). No Ubuntu, à data, é:
+MicroK8s is a prerequisite, like Docker: the project uses it but neither installs nor updates it. Install it as the vendor describes, which may change between versions: [MicroK8s documentation](https://microk8s.io/docs/getting-started). On Ubuntu, at the time of writing:
 
 ```bash
 sudo snap install microk8s --classic
@@ -147,17 +147,17 @@ sudo snap install microk8s --classic
 sudo usermod -aG microk8s $USER
 ```
 
-Iniciar nova sessão (ou `newgrp microk8s`) para o grupo ficar ativo.
+Start a new session (or run `newgrp microk8s`) for the group to take effect.
 
-Dentro do cluster, o DNS, o armazenamento e as métricas são aplicados por `make run-stg` e `make run-prd`, e o Ingress por `make run-prd`, a partir dos manifestos que vêm com o MicroK8s (e do Ingress do projeto). Não alteram a máquina, e `make clean` remove-os. Não é preciso ativar nenhum *addon*.
+Inside the cluster, DNS, storage and metrics are applied by `make run-stg` and `make run-prd`, and the Ingress by `make run-prd`, from the manifests that ship with MicroK8s (and the project's own Ingress). They do not change the machine, and `make clean` removes them. No addon needs to be enabled.
 
-### 3.5 Uso de `sudo`: só para ligar e parar o MicroK8s
+### 3.5 Use of `sudo`: only to start and stop MicroK8s
 
-Os comandos do projeto correm com o utilizador normal, que só precisa dos grupos `docker` e `microk8s`, e não instalam nada na máquina:
+The project commands run as a normal user, who only needs the `docker` and `microk8s` groups, and install nothing on the machine:
 
-- **Cluster:** o `microk8s enable`, `disable` e `ctr` pedem `sudo` por dentro, por isso não são usados. `scripts/microk8s.sh` aplica com `kubectl` os manifestos que vêm com o MicroK8s (DNS, armazenamento e métricas) e o Ingress do projeto (`k8s/ingress/`), e carrega as imagens pelo *socket* do containerd.
-- **Endereço de PRD:** `projeto-final.localhost` aponta sempre para a própria máquina, e de fora usa-se o IP. Não é preciso alterar o `/etc/hosts`.
-- **Ligar e parar o MicroK8s:** o Ubuntu só permite isto ao administrador. O MicroK8s arranca com a máquina, por isso normalmente já está ligado. Se estiver parado, os comandos `make` que usam o cluster (`run-stg`, `run-prd`, `clean`, etc.) ligam-no com o comando do próprio MicroK8s, depois de mostrar o comando e explicar porquê; o `sudo` pede a palavra-passe do utilizador:
+- **Cluster:** `microk8s enable`, `disable` and `ctr` ask for `sudo` internally, so they are not used. `scripts/microk8s.sh` applies with `kubectl` the manifests that ship with MicroK8s (DNS, storage and metrics) and the project's Ingress (`k8s/ingress/`), and loads the images through the containerd socket.
+- **PRD address:** `projeto-final.localhost` always points to the machine itself, and from outside the IP is used. There is no need to change `/etc/hosts`.
+- **Starting and stopping MicroK8s:** Ubuntu only lets the administrator do this. MicroK8s starts with the machine, so it is normally already running. If it is stopped, the `make` commands that use the cluster (`run-stg`, `run-prd`, `clean`, etc.) start it with MicroK8s's own command, after showing the command and explaining why; `sudo` asks for the user's password:
 
   ```text
   ===== [K8S] 11:00:30 MicroK8s is stopped: starting it (usually 1-2 min) =====
@@ -166,11 +166,11 @@ Os comandos do projeto correm com o utilizador normal, que só precisa dos grupo
     sudo will ask for the password of ubuntu:
   ```
 
-  `make stop-cluster` faz o mesmo com `sudo microk8s stop`, mantendo os dados. Se o utilizador não puder usar `sudo` (ou não houver terminal), o `make` para e indica o comando, para o administrador o correr; depois, basta repetir o comando `make`.
+  `make stop-cluster` does the same with `sudo microk8s stop`, keeping the data. If the user cannot use `sudo` (or there is no terminal), `make` stops and shows the command for the administrator to run; after that, just repeat the `make` command.
 
-Em sistemas sem MicroK8s (macOS ou Windows), a solução executa igualmente num cluster [kind](https://kind.sigs.k8s.io/), criado com `kind create cluster --name dev`. O `Makefile` deteta automaticamente o cluster disponível e os comandos são os mesmos. As diferenças estão no acesso a PRD (secção 4.3) e em ligar e parar o cluster, que no kind só precisa do Docker, sem `sudo`.
+On systems without MicroK8s (macOS or Windows), the solution also runs on a [kind](https://kind.sigs.k8s.io/) cluster, created with `kind create cluster --name dev`. The `Makefile` automatically detects the available cluster and the commands are the same. The differences are in how PRD is accessed (section 4.3) and in starting and stopping the cluster, which with kind only needs Docker, without `sudo`.
 
-Obtenção do projeto:
+Getting the project:
 
 ```bash
 git clone git@github.com:Kunami264/projeto-final-devops.git
@@ -182,79 +182,79 @@ cd projeto-final-devops
 
 ---
 
-## 4. Instalação e execução
+## 4. Installation and execution
 
-Todas as operações são realizadas através do `make`. As mensagens do `make` e dos *scripts* estão em inglês, sem acentos, para se lerem bem em qualquer terminal. Os comandos demorados mostram, logo no início, a data e a hora de arranque e, na última linha, a hora de fim e a duração total; durante as esperas, mostram a hora, o tempo decorrido e o limite. Cada ambiente segue a mesma sequência e sobe sozinho, sem precisar de outro ambiente em cima:
+Every operation is done through `make`. The messages from `make` and the scripts are in English, without accents, so that they read well in any terminal. Long-running commands show the start date and time right away and, on the last line, the end time and the total duration; while waiting, they show the time, the elapsed time and the limit. Each environment follows the same sequence and starts on its own, with no other environment running:
 
 ```text
 DEV:  make build-dev → make run-dev → make test-dev
 STG:  make build-stg → make run-stg → make test-stg
-PRD:  make run-prd   (requer STG validado: build-stg → run-stg → test-stg; alternativas: make build-prd ou make pull-prd)
+PRD:  make run-prd   (requires a validated STG: build-stg → run-stg → test-stg; alternatives: make build-prd or make pull-prd)
 ```
 
-Os *builds* (`build-*`) e os testes de segurança (`make security`: pip-audit, Trivy e SonarQube) só usam o Docker: não precisam do cluster nem de nenhum ambiente a correr. Os testes de segurança estão separados dos unitários (`make test-dev`) e dos de integração (`make test-stg`), e cada ferramenta grava o seu relatório (secção 10.2). Para levar para PRD exatamente as imagens validadas em STG, `make test-stg` promove-as (`stg` → `main`, sem novo *build*) e substitui o `make build-prd`; antes de `make run-prd`, `make stop-stg stop-infra` liberta a memória de STG.
+The builds (`build-*`) and the security tests (`make security`: pip-audit, Trivy and SonarQube) only use Docker: they need neither the cluster nor any running environment. The security tests are separate from the unit tests (`make test-dev`) and the integration tests (`make test-stg`), and each tool writes its own report (section 10.2). To take exactly the images validated in STG to PRD, `make test-stg` promotes them (`stg` → `main`, without a new build) and replaces `make build-prd`; before `make run-prd`, `make stop-stg stop-infra` frees the memory used by STG.
 
-A lista completa de comandos é apresentada por `make help`.
+The full list of commands is shown by `make help`.
 
 ### 4.1 DEV
 
-| Passo | Comando | Resultado |
+| Step | Command | Result |
 |---|---|---|
-| 1. Construção | `make build-dev` | Cria o ambiente virtual Python (`.venv`) e constrói as imagens Docker |
-| 2. Arranque | `make run-dev` | Inicia todos os serviços e apresenta os endereços e as credenciais |
-| 3. Testes unitários | `make test-dev` | Executa os testes unitários dos dois serviços. Não precisam do ambiente a correr |
-| 4. Testes de segurança | `make security` | pip-audit, Trivy e SonarQube, com um relatório por ferramenta em `tests/security/reports/` (secção 10.2). Só precisam do Docker; para poupar memória, pode parar-se antes o ambiente com `make stop-dev` |
-| 5. Demonstração (opcional) | `make demo-dev` | Autentica-se e cria, edita e apaga um cliente e uma encomenda |
-| 6. Paragem | `make stop-dev` | Para os serviços, incluindo o SonarQube, mantendo os dados |
+| 1. Build | `make build-dev` | Creates the Python virtual environment (`.venv`) and builds the Docker images |
+| 2. Start | `make run-dev` | Starts all the services and shows the addresses and credentials |
+| 3. Unit tests | `make test-dev` | Runs the unit tests of both services. They do not need the environment to be running |
+| 4. Security tests | `make security` | pip-audit, Trivy and SonarQube, with one report per tool in `tests/security/reports/` (section 10.2). They only need Docker; to save memory, the environment can be stopped first with `make stop-dev` |
+| 5. Demo (optional) | `make demo-dev` | Logs in and creates, edits and deletes a customer and an order |
+| 6. Stop | `make stop-dev` | Stops the services, SonarQube included, keeping the data |
 
-Após o arranque, o site de gestão fica disponível em <http://localhost:8000>.
+Once started, the management site is available at <http://localhost:8000>.
 
 ### 4.2 STG
 
-STG é o ambiente de validação. As imagens aprovadas aqui podem seguir para PRD sem novo *build*.
+STG is the validation environment. Images approved here can go to PRD without a new build.
 
-| Passo | Comando | Resultado |
+| Step | Command | Result |
 |---|---|---|
-| 1. Construção | `make build-stg` | Constrói as três imagens em paralelo, com as dependências de produção (só Docker, sem cluster), e instala no `.venv` os módulos de teste. Se DEV estiver a correr, sugere `make stop-dev`, para os dois ambientes não disputarem a memória |
-| 2. Arranque | `make run-stg` | Liga o MicroK8s se estiver parado, prepara o cluster (DNS, armazenamento e métricas), instala a monitorização de STG, carrega as imagens no cluster (só as que mudaram) e instala a aplicação |
-| 3. Validação | `make test-stg` | Executa os testes de integração e *smoke* contra o cluster. Se forem aprovados, promove as imagens para PRD (`stg` → `main`, sem novo *build*). `make integration-stg` executa apenas os testes |
-| 4. Paragem | `make stop-stg stop-infra` | Remove a aplicação e a monitorização de STG, para libertar memória antes de PRD |
-| 5. Demonstração (opcional) | `make demo-stg` | Cria, edita e apaga um cliente e uma encomenda |
+| 1. Build | `make build-stg` | Builds the three images in parallel, with the production dependencies (Docker only, no cluster), and installs the test modules in `.venv`. If DEV is running, it suggests `make stop-dev`, so that the two environments do not compete for memory |
+| 2. Start | `make run-stg` | Starts MicroK8s if it is stopped, prepares the cluster (DNS, storage and metrics), installs the STG monitoring, loads the images into the cluster (only the ones that changed) and installs the application |
+| 3. Validation | `make test-stg` | Runs the integration and smoke tests against the cluster. If they pass, promotes the images to PRD (`stg` → `main`, without a new build). `make integration-stg` runs only the tests |
+| 4. Stop | `make stop-stg stop-infra` | Removes the STG application and monitoring, to free memory before PRD |
+| 5. Demo (optional) | `make demo-stg` | Creates, edits and deletes a customer and an order |
 
-STG não é exposto para o exterior do cluster. O acesso faz-se por *port-forward*, mantendo em execução num terminal:
+STG is not exposed outside the cluster. Access is through a port-forward, kept running in a terminal:
 
 ```bash
 make forward-stg
 ```
 
-O site de gestão fica então disponível em <http://localhost:8100>.
+The management site is then available at <http://localhost:8100>.
 
 ### 4.3 PRD
 
-PRD sobe sozinho: no cluster ficam apenas a aplicação (`production`), o Ingress controller (`ingress`) e os componentes do MicroK8s (`kube-system`). Os *namespaces* `staging` e `observability` não são necessários; se existirem, `make run-prd` avisa e indica `make stop-stg stop-infra`. PRD não tem observabilidade: o rastreio distribuído (OpenTelemetry) existe apenas em DEV, e as métricas (Prometheus e Grafana) apenas em DEV e STG.
+PRD starts on its own: the cluster holds only the application (`production`), the Ingress controller (`ingress`) and the MicroK8s components (`kube-system`). The `staging` and `observability` namespaces are not needed; if they exist, `make run-prd` warns and suggests `make stop-stg stop-infra`. PRD has no observability: distributed tracing (OpenTelemetry) exists only in DEV, and metrics (Prometheus and Grafana) only in DEV and STG.
 
-| Passo | Comando | Resultado |
+| Step | Command | Result |
 |---|---|---|
-| 1. Imagens | `make build-stg run-stg test-stg` | Caminho recomendado: PRD recebe as imagens validadas em STG. Depois, `make stop-stg stop-infra` liberta a memória: STG não precisa de ficar a correr. Alternativas: `make build-prd` (constrói só as imagens de PRD) ou `make pull-prd` (descarrega-as do GHCR) |
-| 2. Publicação (opcional) | `make push-prd` | Publica as imagens no registo (GHCR), para outra máquina as descarregar |
-| 3. Arranque | `make run-prd` | Começa por verificar as imagens: se faltarem, para logo e indica os comandos a executar, por ordem. Depois liga o MicroK8s se estiver parado, prepara o cluster (incluindo o Ingress), gera o certificado TLS, carrega as imagens e sobe a aplicação em HTTPS. As imagens promovidas de STG já estão no cluster: recebem só a etiqueta `main`, sem nova cópia |
-| 4. Verificação | `make status-prd` | Apresenta as réplicas, os *health-checks*, o escalonamento automático e o Ingress |
+| 1. Images | `make build-stg run-stg test-stg` | Recommended path: PRD receives the images validated in STG. Then `make stop-stg stop-infra` frees the memory: STG does not need to keep running. Alternatives: `make build-prd` (builds only the PRD images) or `make pull-prd` (downloads them from GHCR) |
+| 2. Publishing (optional) | `make push-prd` | Publishes the images to the registry (GHCR), for another machine to download |
+| 3. Start | `make run-prd` | First checks the images: if any are missing, it stops right away and lists the commands to run, in order. Then it starts MicroK8s if it is stopped, prepares the cluster (Ingress included), generates the TLS certificate, loads the images and starts the application over HTTPS. Images promoted from STG are already in the cluster: they only get the `main` tag, without another copy |
+| 4. Check | `make status-prd` | Shows the replicas, the health checks, the autoscaling and the Ingress |
 
-Na máquina do cluster, o site responde em `projeto-final.localhost`; de outro computador da rede, no IP da máquina (o `make run-prd` mostra-o).
+On the cluster machine, the site answers at `projeto-final.localhost`; from another computer on the network, at the machine's IP (`make run-prd` shows it).
 
-O site de gestão fica disponível em <https://projeto-final.localhost/>. Os pedidos em HTTP são redirecionados para HTTPS. O certificado gerado é autoassinado, pelo que o navegador apresenta um aviso na primeira visita.
+The management site is available at <https://projeto-final.localhost/>. HTTP requests are redirected to HTTPS. The generated certificate is self-signed, so the browser shows a warning on the first visit.
 
-Em cluster kind, o ponto de entrada não ocupa a porta 443 da máquina: é necessário manter em execução `make forward-prd` e utilizar <https://projeto-final.localhost:8443/>.
+On a kind cluster, the entry point does not take the machine's port 443: keep `make forward-prd` running and use <https://projeto-final.localhost:8443/>.
 
-A disponibilidade em produção é assegurada pelos *health-checks* do Kubernetes (*readiness* e *liveness*) e pelo escalonamento automático.
+Availability in production is ensured by the Kubernetes health checks (readiness and liveness) and by autoscaling.
 
-**Tempo de arranque.** O que mais demora é a primeira vez: o cluster descarrega as imagens dos seus componentes (rede, DNS, armazenamento, métricas e Ingress), o que depende da rede, e cada imagem do projeto é copiada do Docker para o cluster, o que depende do disco. Nas vezes seguintes:
+**Start-up time.** The first time takes the longest: the cluster downloads the images of its components (network, DNS, storage, metrics and Ingress), which depends on the network, and each project image is copied from Docker to the cluster, which depends on the disk. After that:
 
-- uma imagem que já está no cluster, sem alterações, não volta a ser copiada (`already in the cluster, unchanged`);
-- as imagens promovidas de STG para PRD são as mesmas: recebem só a etiqueta `main` no cluster, sem cópia (`same image as …: tagged in the cluster, no copy`);
-- o `metrics-server`, que só serve o HPA, arranca em segundo plano: o `make` não espera por ele. Até estar pronto, `make status-prd` mostra o HPA com `cpu: <unknown>` e 1 réplica, o que é normal.
+- an image that is already in the cluster, unchanged, is not copied again (`already in the cluster, unchanged`);
+- the images promoted from STG to PRD are the same ones: they only get the `main` tag in the cluster, without a copy (`same image as …: tagged in the cluster, no copy`);
+- `metrics-server`, which only serves the HPA, starts in the background: `make` does not wait for it. Until it is ready, `make status-prd` shows the HPA with `cpu: <unknown>` and 1 replica, which is normal.
 
-**Réplicas em PRD.** Sem carga, corre **1 pod de cada**: `web`, `service-users`, `service-orders` e `postgres-orders`, como no HLD (`×1`). As duas APIs têm escalonamento automático (HPA) até 6 réplicas (`×1–6` no HLD; o limite inicial era 3, mas nos testes de carga não chegava): só sobem quando o CPU médio passa 70 % do pedido durante 2 minutos, e começam a reduzir cinco minutos depois de a carga acabar, até voltarem a 1. O site e a base de dados têm sempre 1 réplica.
+**Replicas in PRD.** Without load, **1 pod of each** runs: `web`, `service-users`, `service-orders` and `postgres-orders`, as in the HLD (`×1`). The two APIs autoscale (HPA) up to 6 replicas (`×1–6` in the HLD; the initial limit was 3, but it was not enough in the load tests): they only scale up when the average CPU stays above 70% of the request for 2 minutes, and start scaling down five minutes after the load ends, until they are back to 1. The site and the database always have 1 replica.
 
 ```text
 production   postgres-orders-…   1/1   Running
@@ -263,93 +263,93 @@ production   service-users-…     1/1   Running
 production   web-…               1/1   Running
 ```
 
-Numa versão anterior podia aparecer uma 2.ª réplica do `service-orders` sem carga. No arranque, o serviço chega a usar mais de 80 % do CPU pedido, e o HPA escalava de imediato. Agora o HPA só escala se a carga durar 2 minutos, pelo que ignora o arranque. Passou também a usar só o CPU, porque a memória de um serviço Python não desce ao acrescentar réplicas. `make status-prd` mostra as réplicas e o estado do HPA.
+In an earlier version, a 2nd `service-orders` replica could appear without load. While starting, the service briefly uses more than 80% of the requested CPU, and the HPA scaled up immediately. Now the HPA only scales up if the load lasts 2 minutes, so it ignores the start-up. It also now uses CPU only, because the memory of a Python service does not go down when replicas are added. `make status-prd` shows the replicas and the state of the HPA.
 
 ---
 
-## 5. Acessos e credenciais
+## 5. Access and credentials
 
-Sempre que é solicitada autenticação: utilizador **`admin`**, palavra-passe **`admin`**.
+Whenever a login is requested: username **`admin`**, password **`admin`**.
 
 | | DEV | STG | PRD |
 |---|---|---|---|
-| **Condição prévia** | `make run-dev` | `make forward-stg` (site) e `make forward-infra` (ferramentas) | — |
-| **Site de gestão** | <http://localhost:8000> | <http://localhost:8100> | <https://projeto-final.localhost/> ou `https://<IP da máquina>/` |
-| **Grafana** | <http://localhost:3000> | <http://localhost:3100> | — (sem observabilidade em PRD) |
-| **Prometheus** | <http://localhost:9090> | <http://localhost:9190> | — (sem observabilidade em PRD) |
-| **Jaeger** | <http://localhost:16686> | — (rastreio só em DEV) | — |
+| **Precondition** | `make run-dev` | `make forward-stg` (site) and `make forward-infra` (tools) | — |
+| **Management site** | <http://localhost:8000> | <http://localhost:8100> | <https://projeto-final.localhost/> or `https://<machine IP>/` |
+| **Grafana** | <http://localhost:3000> | <http://localhost:3100> | — (no observability in PRD) |
+| **Prometheus** | <http://localhost:9090> | <http://localhost:9190> | — (no observability in PRD) |
+| **Jaeger** | <http://localhost:16686> | — (tracing in DEV only) | — |
 | **SonarQube** | <http://localhost:9500> (`make sonar-up`) | — | — |
 
-- O site de gestão, as APIs, o Grafana e o SonarQube exigem autenticação. O SonarQube é iniciado por `make security` e parado no fim da análise, para libertar memória; para consultar o painel: `make sonar-up`. Usa o utilizador **`admin`** com a palavra-passe **`ProjetoFinal.2026`**, definida na primeira execução. O Prometheus e o Jaeger não dispõem de ecrã de autenticação.
-- No cluster, as ferramentas de monitorização (só STG) não são expostas para o exterior; o acesso faz-se exclusivamente através de `make forward-infra`.
-- As credenciais indicadas são de demonstração e devem ser alteradas antes de qualquer utilização com dados reais (secção 11).
+- The management site, the APIs, Grafana and SonarQube require authentication. SonarQube is started by `make security` and stopped at the end of the analysis, to free memory; to open its dashboard: `make sonar-up`. It uses the username **`admin`** with the password **`ProjetoFinal.2026`**, set on the first run. Prometheus and Jaeger have no login screen.
+- In the cluster, the monitoring tools (STG only) are not exposed to the outside; the only way in is `make forward-infra`.
+- These are demonstration credentials and must be changed before any use with real data (section 11).
 
 ---
 
-## 6. Utilização do site de gestão
+## 6. Using the management site
 
-O funcionamento é idêntico nos três ambientes; apenas o endereço difere (secção 5).
+The site works the same way in all three environments; only the address differs (section 5). Its interface is in Portuguese, so the labels below are shown as they appear on screen, with the translation in brackets.
 
-### 6.1 Autenticação
+### 6.1 Login
 
-Introduzir o utilizador e a palavra-passe e selecionar **Entrar**. A sessão mantém-se enquanto a página estiver aberta; fechar ou recarregar a página termina a sessão.
+Enter the username and password and select **Entrar** (Log in). The session lasts while the page is open; closing or reloading the page ends it.
 
-### 6.2 Clientes
+### 6.2 Customers
 
-No separador **Clientes**:
+On the **Clientes** (Customers) tab:
 
-| Operação | Procedimento |
+| Operation | Steps |
 |---|---|
-| Criar | Selecionar **Novo cliente**, preencher *Nome* e *Email* e **Guardar** |
-| Editar | Selecionar **Editar** na linha do cliente, alterar os dados e **Guardar** |
-| Apagar | Selecionar **Apagar** na linha do cliente e confirmar |
+| Create | Select **Novo cliente** (New customer), fill in *Nome* (Name) and *Email*, then **Guardar** (Save) |
+| Edit | Select **Editar** (Edit) on the customer's row, change the data, then **Guardar** |
+| Delete | Select **Apagar** (Delete) on the customer's row and confirm |
 
-Não são admitidos dois clientes com o mesmo endereço de email.
+Two customers cannot have the same email address.
 
-### 6.3 Encomendas
+### 6.3 Orders
 
-No separador **Encomendas**:
+On the **Encomendas** (Orders) tab:
 
-| Operação | Procedimento |
+| Operation | Steps |
 |---|---|
-| Criar | Selecionar **Nova encomenda**, escolher o *Cliente*, preencher *Artigo* e *Quantidade* e **Guardar** |
-| Editar | Selecionar **Editar** na linha da encomenda, alterar o artigo ou a quantidade e **Guardar** |
-| Apagar | Selecionar **Apagar** na linha da encomenda e confirmar |
+| Create | Select **Nova encomenda** (New order), choose the *Cliente* (Customer), fill in *Artigo* (Item) and *Quantidade* (Quantity), then **Guardar** |
+| Edit | Select **Editar** on the order's row, change the item or the quantity, then **Guardar** |
+| Delete | Select **Apagar** on the order's row and confirm |
 
-A criação de uma encomenda exige a existência de pelo menos um cliente. O cliente associado a uma encomenda não é alterável após a criação.
+At least one customer must exist before an order can be created. The customer of an order cannot be changed after it is created.
 
-### 6.4 Persistência dos dados
+### 6.4 Data persistence
 
-Os clientes e as encomendas são guardados numa base de dados PostgreSQL com armazenamento persistente, pelo que se mantêm após o reinício dos serviços ou a atualização da aplicação.
+Customers and orders are stored in a PostgreSQL database with persistent storage, so they survive service restarts and application updates.
 
-- Cada ambiente dispõe da sua própria base de dados. Os dados criados em DEV não existem em STG nem em PRD, o que garante que os testes nunca afetam os dados de produção.
-- Os comandos `make stop-dev`, `make stop-stg`, `make stop-prd` e `make stop-cluster` preservam os dados.
-- Apenas os comandos `make clean...` eliminam os dados; no arranque seguinte são repostos três clientes de exemplo.
+- Each environment has its own database. Data created in DEV exists neither in STG nor in PRD, which guarantees that tests never affect production data.
+- `make stop-dev`, `make stop-stg`, `make stop-prd` and `make stop-cluster` keep the data.
+- Only the cleanup deletes the data: the `make clean...` commands and the automatic cleanup at the end of the pipeline (section 10.3). On the next start, three sample customers are created again.
 
-### 6.5 Conta de acesso
+### 6.5 Access account
 
-Os clientes registados no site são os clientes da organização. O acesso ao site e às APIs faz-se com uma única conta, definida por configuração (por omissão **`admin`** / **`admin`**):
+The customers registered on the site are the organisation's customers. The site and the APIs are accessed with a single account, set by configuration (by default **`admin`** / **`admin`**):
 
-| Ambiente | Onde se altera |
+| Environment | Where to change it |
 |---|---|
-| DEV | `docker-compose.yml`: `AUTH_ADMIN_USERNAME` e `AUTH_ADMIN_PASSWORD` do `service-users` |
-| STG / PRD | `helm/values-staging.yaml` / `helm/values-production.yaml`: `auth.adminUsername` e `auth.adminPassword` (no pipeline, *Secrets* do GitHub) |
+| DEV | `docker-compose.yml`: `AUTH_ADMIN_USERNAME` and `AUTH_ADMIN_PASSWORD` of `service-users` |
+| STG / PRD | `helm/values-staging.yaml` / `helm/values-production.yaml`: `auth.adminUsername` and `auth.adminPassword` (in the pipeline, GitHub secrets) |
 
-O login devolve um *token* JWT válido durante 30 minutos (`auth.tokenTtlSeconds`), assinado com `auth.jwtSecret`; quando expira, o site pede novo login.
+Login returns a JWT token valid for 30 minutes (`auth.tokenTtlSeconds`), signed with `auth.jwtSecret`; when it expires, the site asks for a new login.
 
 ---
 
-## 7. Monitorização
+## 7. Monitoring
 
-A monitorização existe em DEV e STG; PRD não tem observabilidade. Para que existam dados, deve utilizar-se previamente o site ou executar `make demo-dev` (ou `make demo-stg`) algumas vezes.
+Monitoring exists in DEV and STG; PRD has no observability. To have data to look at, first use the site or run `make demo-dev` (or `make demo-stg`) a few times.
 
-| Ferramenta | Procedimento | Informação disponível |
+| Tool | Steps | Information available |
 |---|---|---|
-| **Grafana** | *Dashboards* → *service-users / service-orders — visão geral* | Pedidos por segundo, taxa de erros, tempos de resposta (mediana e percentil 95) e pedidos por operação. Em *Alerting* → *Alert rules* encontram-se três alertas: taxa de erros elevada, respostas lentas e serviço indisponível |
-| **Prometheus** | *Status* → *Targets* | Estado da recolha de métricas; os dois serviços devem apresentar o estado `UP` |
-| **Jaeger** (DEV) | Selecionar o serviço `service-orders` e *Find Traces* | Percurso de cada pedido entre os dois serviços, com a duração de cada etapa e a identificação de erros |
+| **Grafana** | *Dashboards* → *service-users / service-orders — visão geral* (overview) | Requests per second, error rate, response times (median and 95th percentile) and requests per operation. *Alerting* → *Alert rules* has three alerts: high error rate, slow responses and service unavailable |
+| **Prometheus** | *Status* → *Targets* | State of the metrics collection; both services should show as `UP` |
+| **Jaeger** (DEV) | Select the `service-orders` service and *Find Traces* | The path of each request between the two services, with the duration of each step and any errors |
 
-Exemplo de consulta no Prometheus:
+Example Prometheus query:
 
 ```text
 sum(rate(http_requests_total[5m])) by (service)
@@ -357,161 +357,170 @@ sum(rate(http_requests_total[5m])) by (service)
 
 ---
 
-## 8. Paragem e limpeza
+## 8. Stopping and cleaning up
 
-| Comando | Efeito |
+| Command | Effect |
 |---|---|
-| `make stop-dev`, `make stop-stg`, `make stop-prd` | Para o ambiente, preservando os dados e as imagens |
-| `make clean-dev` | Limpeza Docker completa: `docker compose down -v --rmi all --remove-orphans`, paragem de todos os contentores, `docker system prune -af --volumes`, `volume prune`, `network prune` e `builder prune`; remove ainda o `.venv` e os ficheiros temporários e apresenta `docker system df`. **Elimina os dados** |
-| `make clean-stg` | Remove a aplicação e o *namespace* `staging`, todas as imagens do projeto (no cluster e no Docker). **Elimina os dados** |
-| `make clean-prd` | Remove a aplicação, o *namespace* `production` (com o Secret TLS) e o certificado gerado em `.certs`. **Elimina os dados** |
-| `make stop-infra` | Remove a monitorização de STG (Prometheus e Grafana), para libertar memória |
-| `make stop-cluster` | Para o MicroK8s e liberta toda a memória, mantendo os dados. `make run-stg` / `make run-prd` voltam a ligá-lo. Ambos usam `sudo` (secção 3.5) |
-| `make clean-infra` | Remove a monitorização de STG, o Ingress controller, o RBAC de cluster do Prometheus, as imagens de terceiros carregadas no cluster e os componentes que o projeto instalou no cluster (métricas, armazenamento e DNS) |
-| `make sonar-down` | Para o SonarQube, preservando as análises |
-| `make clean-sonar` | Remove o SonarQube: contentor, volumes (análises) e imagem |
-| `make clean` | Executa todas as limpezas anteriores, apaga os recursos que restem em todos os *namespaces* (`kubectl delete all --all --all-namespaces`, incluindo o `kube-system`) e as imagens do cluster sem uso (`ctr images prune --all`), e remove os ficheiros de acesso ao cluster (`kubeconfig-*.yaml`) e os *port-forwards* ativos |
+| `make stop-dev`, `make stop-stg`, `make stop-prd` | Stops the environment, keeping the data and the images |
+| `make clean-dev` | Full Docker cleanup: `docker compose down -v --rmi all --remove-orphans`, stops all containers, `docker system prune -af --volumes`, `volume prune`, `network prune` and `builder prune`; also removes `.venv` and the temporary files and shows `docker system df`. **Deletes the data** |
+| `make clean-stg` | Removes the application, the `staging` namespace and all the project images (in the cluster and in Docker). **Deletes the data** |
+| `make clean-prd` | Removes the application, the `production` namespace (with the TLS Secret) and the certificate generated in `.certs`. **Deletes the data** |
+| `make stop-infra` | Removes the STG monitoring (Prometheus and Grafana), to free memory |
+| `make stop-cluster` | Stops MicroK8s and frees all its memory, keeping the data. `make run-stg` / `make run-prd` start it again. Both use `sudo` (section 3.5) |
+| `make clean-infra` | Removes the STG monitoring, the Ingress controller, the Prometheus cluster RBAC, the third-party images loaded into the cluster and the components the project installed in the cluster (metrics, storage and DNS) |
+| `make sonar-down` | Stops SonarQube, keeping the analyses |
+| `make clean-sonar` | Removes SonarQube: container, volumes (analyses) and image |
+| `make clean` | Runs all the cleanups above, deletes whatever is left in all namespaces (`kubectl delete all --all --all-namespaces`, including `kube-system`) and the unused cluster images (`ctr images prune --all`), and removes the cluster access files (`kubeconfig-*.yaml`) and the active port-forwards |
 
-Após `make clean` não subsiste qualquer recurso do projeto no cluster nem na máquina; permanece apenas o MicroK8s instalado. O `delete all` apaga também a rede do cluster (Calico), que vem com o MicroK8s e que este não volta a criar sozinho. O `make run-stg` ou `make run-prd` seguinte deteta que falta e repõe-na a partir do próprio MicroK8s (`microk8s kubectl apply -f /var/snap/microk8s/current/args/cni-network/cni.yaml`), e volta a instalar o DNS, o armazenamento, as métricas e o Ingress. Depois da limpeza, o único recurso que se vê no cluster é o serviço `kubernetes`, que o próprio Kubernetes recria sempre. Se o MicroK8s estiver parado, `make clean` liga-o primeiro; se não o puder ligar, falha logo, sem apagar nada. Em cluster kind (testes locais), o `delete all` salta os *namespaces* do próprio cluster, porque a rede do kind não se repõe sozinha. **Atenção:** `make clean-dev` (incluído em `make clean`) para e remove todos os contentores, imagens e volumes Docker da máquina, e não apenas os deste projeto. Em cluster kind, o nó do cluster é preservado.
+After `make clean`, no project resource is left in the cluster or on the machine; only the installed MicroK8s remains. `delete all` also deletes the cluster network (Calico), which ships with MicroK8s and which MicroK8s does not recreate on its own. The next `make run-stg` or `make run-prd` detects that it is missing and restores it from MicroK8s itself (`microk8s kubectl apply -f /var/snap/microk8s/current/args/cni-network/cni.yaml`), and reinstalls DNS, storage, metrics and the Ingress. After the cleanup, the only resource left in the cluster is the `kubernetes` service, which Kubernetes itself always recreates. If MicroK8s is stopped, `make clean` starts it first; if it cannot, it fails right away without deleting anything. On a kind cluster (local tests), `delete all` skips the cluster's own namespaces, because the kind network does not restore itself. **Warning:** `make clean-dev` (included in `make clean`) stops and removes all Docker containers, images and volumes on the machine, not just the ones from this project. On a kind cluster, the cluster node is preserved.
 
-**Entrega:** `make zip` gera `ProjetoFinal.zip` a partir do Git (`git archive`), com a pasta `ProjetoFinal/` na raiz e sem ficheiros locais (`.venv`, certificados, relatórios, pastas do computador). Exige que as alterações estejam em *commit*.
+In the pipeline, `make clean` runs automatically once PRD has been deployed and checked (section 10.3).
 
----
-
-## 9. Resolução de problemas
-
-| Mensagem | Causa | Resolução |
-|---|---|---|
-| `MicroK8s is stopped: starting it` e um pedido de palavra-passe | O MicroK8s está parado e só o administrador o pode ligar (secção 3.5) | Introduzir a palavra-passe do utilizador: o `make` corre `sudo microk8s start` e continua |
-| `Could not run: sudo microk8s start` | O utilizador não pode usar `sudo`, a palavra-passe falhou, ou não há terminal (pipeline) | Correr `sudo microk8s start` num terminal (ou pedir ao administrador) e repetir o comando `make` |
-| `MicroK8s is not installed` | Falta o pré-requisito MicroK8s | Instalá-lo (secção 3.4, com a documentação do fornecedor) |
-| `Ports 80/443 are already used by another Ingress controller` | O cluster tem outro Ingress (por exemplo o Traefik do addon `ingress` do MicroK8s 1.36) | PRD traz o seu próprio Ingress e precisa das portas. O administrador desativa o outro (`microk8s disable ingress`, que pede a palavra-passe) |
-| `PRD cannot start yet` ao executar `make run-prd` | Faltam as imagens de PRD | Executar os comandos indicados, por ordem: `make build-stg`, `make run-stg`, `make test-stg` (ou `make build-prd` / `make pull-prd`) |
-| `kubernetes cluster unreachable` ao utilizar o `helm` diretamente | O Helm não tem indicação do cluster a utilizar | Executar `make kubeconfig` e acrescentar `--kubeconfig kubeconfig-make.yaml` ao comando. Os comandos `make` fazem-no automaticamente |
-| `UPGRADE FAILED: "projeto-final" has no deployed releases` | Uma instalação anterior foi interrompida | Os comandos `make run-stg` e `make run-prd` e o pipeline removem automaticamente a instalação incompleta |
-| `SonarQube rejected the credentials` | A palavra-passe do SonarQube foi alterada manualmente no painel | `make security SONAR_PASSWORD=<palavra-passe atual>`, ou `make clean-sonar` para recriar o servidor |
-| `Connection refused` nos primeiros testes de `make test-stg` | A porta local do *port-forward* abria antes de o túnel até ao *pod* responder | Corrigido: antes do primeiro teste, `tests/conftest.py` espera (até 120 s) que o site e as APIs respondam por HTTP, e os endereços usam `127.0.0.1`. Se o tempo esgotar, a mensagem indica o serviço em falta: confirmar os *pods* com `kubectl get pods -n staging` |
-| `the kubelet has no cluster DNS set` | Um `microk8s disable dns` (usado por versões anteriores do `make clean`) retirou o DNS ao kubelet | Resolvido automaticamente: o `make` indica o DNS diretamente nos *pods*. O pipeline não faz este ajuste; no *runner*, o administrador repõe-no uma vez com `microk8s enable dns` |
-| `permission denied ... docker.sock` | O utilizador não pertence ao grupo `docker` | `sudo usermod -aG docker $USER` e iniciar nova sessão (secção 3.3) |
-| `ensurepip is not available` ao criar o `.venv` | Falta o módulo `venv` do Python | `sudo apt install python3-venv` |
-| A máquina fica sem memória | Vários ambientes ao mesmo tempo (DEV, STG, monitorização, SonarQube) | Nenhum ambiente precisa de outro em cima: `make stop-dev` antes de STG, `make stop-stg stop-infra` antes de PRD; `make security` para o SonarQube no fim. Recomendam-se 8 GB |
-| `forbidden: unable to create new content in namespace ... because it is being terminated` | Uma limpeza anterior deixou o *namespace* a meio da remoção (por exemplo, sem rede no cluster, os *pods* e os volumes não terminam) | Resolvido automaticamente: antes de instalar, `make run-stg` e `make run-prd` esperam que o *namespace* desapareça e, se ficar preso, forçam a saída dos *pods* e dos volumes |
-| `[sudo] password for ...` | O `make` vai ligar ou parar o MicroK8s; as linhas anteriores mostram o comando (`sudo microk8s start` ou `stop`) e explicam porquê | Introduzir a palavra-passe do utilizador. Com o MicroK8s ligado, não aparece |
-| `waiting: Kubernetes controllers` durante vários minutos, logo depois de ligar o MicroK8s | Numa máquina lenta, os controladores do Kubernetes demoram a voltar a funcionar depois do arranque | Normal: o `make` espera por eles (até 600 s) antes de renovar a rede, e mostra o progresso |
-| `still copying (... this step is limited by the disk speed)` durante vários minutos | Primeira cópia de uma imagem para o cluster num disco lento (por exemplo, disco virtual do VirtualBox) | Só acontece na primeira cópia de cada imagem: as seguintes são saltadas. No VirtualBox, ativar *Use Host I/O Cache* no controlador do disco pode ajudar |
-| `cpu: <unknown>/70%` no HPA | O `metrics-server` ainda está a arrancar (o `make` não espera por ele) | Normal: o HPA mantém 1 réplica e começa a medir quando o `metrics-server` ficar pronto |
-| `plugin type="calico" failed (add): ... connection is unauthorized: Unauthorized` e *pods* presos em `ContainerCreating` | O *token* que a rede do cluster (Calico) usa expirou: MicroK8s instalado há muito tempo, VM restaurada de um *snapshot* ou relógio desacertado | Resolvido automaticamente: `make run-stg` deteta o erro, reinicia o `calico-node` (que gera um *token* novo) e continua. `make run-prd` faz o mesmo |
-| `... not ready after 600 s` ao preparar o cluster | A rede, o DNS ou o armazenamento não arranca (falta de recursos, ou sem Internet para descarregar as imagens) | O comando mostra o estado do nó, os *pods* e os eventos de `kube-system`. Confirmar a hora da máquina (`timedatectl`); `microk8s inspect` gera o relatório completo |
-| `is not in the microk8s group` | O utilizador não pertence ao grupo `microk8s` | `sudo usermod -aG microk8s $USER` e iniciar nova sessão (secção 3.3) |
-
-
+**Delivery:** `make zip` creates `ProjetoFinal.zip` from Git (`git archive`), with the `ProjetoFinal/` folder at the root and without local files (`.venv`, certificates, reports, computer folders). All changes must be committed.
 
 ---
 
-## 10. Referência técnica
+## 9. Troubleshooting
 
-### 10.1 Dependências Python por ambiente
-
-| Ficheiro | Ambiente | Conteúdo |
+| Message | Cause | Solution |
 |---|---|---|
-| `requirements-prd.txt` | STG e PRD | Apenas as dependências de execução. É o que é instalado nas imagens Docker de STG e PRD, sem OpenTelemetry |
-| `service-*/requirements-tracing.txt` | DEV | OpenTelemetry. Instalado só nas imagens de DEV (`docker-compose.yml` constrói com `INSTALL_TRACING=true`) |
-| `requirements-stg.txt` | STG | Módulos de teste e de análise (`pytest`, `httpx`, `pysonar`, `pip-audit`) para os testes de integração, *smoke* e de vulnerabilidades |
-| `requirements-dev.txt` | DEV | Reúne os anteriores |
+| `MicroK8s is stopped: starting it` and a password prompt | MicroK8s is stopped and only the administrator can start it (section 3.5) | Enter the user's password: `make` runs `sudo microk8s start` and continues |
+| `Could not run: sudo microk8s start` | The user cannot use `sudo`, the password was wrong, or there is no terminal (pipeline) | Run `sudo microk8s start` in a terminal (or ask the administrator) and repeat the `make` command |
+| `MicroK8s is not installed` | The MicroK8s prerequisite is missing | Install it (section 3.4, with the vendor's documentation) |
+| `Ports 80/443 are already used by another Ingress controller` | The cluster has another Ingress (for example the Traefik from the `ingress` addon of MicroK8s 1.36) | PRD brings its own Ingress and needs the ports. The administrator disables the other one (`microk8s disable ingress`, which asks for the password) |
+| `PRD cannot start yet` when running `make run-prd` | The PRD images are missing | Run the commands shown, in order: `make build-stg`, `make run-stg`, `make test-stg` (or `make build-prd` / `make pull-prd`) |
+| `kubernetes cluster unreachable` when using `helm` directly | Helm does not know which cluster to use | Run `make kubeconfig` and add `--kubeconfig kubeconfig-make.yaml` to the command. The `make` commands do this automatically |
+| `UPGRADE FAILED: "projeto-final" has no deployed releases` | A previous installation was interrupted | `make run-stg`, `make run-prd` and the pipeline remove the incomplete installation automatically |
+| `SonarQube rejected the credentials` | The SonarQube password was changed by hand in the dashboard | `make security SONAR_PASSWORD=<current password>`, or `make clean-sonar` to recreate the server |
+| `Connection refused` in the first tests of `make test-stg` | The local port-forward port opened before the tunnel to the pod was responding | Fixed: before the first test, `tests/conftest.py` waits (up to 120 s) for the site and the APIs to answer over HTTP, and the addresses use `127.0.0.1`. If the time runs out, the message names the missing service: check the pods with `kubectl get pods -n staging` |
+| `the kubelet has no cluster DNS set` | A `microk8s disable dns` (used by earlier versions of `make clean`) removed the DNS from the kubelet | Solved automatically: `make` and the pipeline set the DNS directly in the pods. To restore it in the kubelet, the administrator runs `microk8s enable dns` once |
+| `permission denied ... docker.sock` | The user is not in the `docker` group | `sudo usermod -aG docker $USER` and start a new session (section 3.3) |
+| `ensurepip is not available` when creating `.venv` | The Python `venv` module is missing | `sudo apt install python3-venv` |
+| The machine runs out of memory | Several environments at the same time (DEV, STG, monitoring, SonarQube) | No environment needs another one running: `make stop-dev` before STG, `make stop-stg stop-infra` before PRD; `make security` stops SonarQube at the end. 8 GB is recommended |
+| `forbidden: unable to create new content in namespace ... because it is being terminated` | An earlier cleanup left the namespace half deleted (for example, without a cluster network, the pods and volumes do not terminate) | Solved automatically: before installing, `make run-stg` and `make run-prd` wait for the namespace to disappear and, if it gets stuck, force the removal of the pods and volumes |
+| `[sudo] password for ...` | `make` is about to start or stop MicroK8s; the lines above it show the command (`sudo microk8s start` or `stop`) and explain why | Enter the user's password. It does not appear when MicroK8s is already running |
+| `waiting: Kubernetes controllers` for several minutes, right after starting MicroK8s | On a slow machine, the Kubernetes controllers take a while to work again after starting | Normal: `make` waits for them (up to 600 s) before renewing the network, and shows the progress |
+| `still copying (... this step is limited by the disk speed)` for several minutes | First copy of an image to the cluster on a slow disk (for example, a VirtualBox virtual disk) | It only happens on the first copy of each image: later ones are skipped. In VirtualBox, enabling *Use Host I/O Cache* on the disk controller may help |
+| `cpu: <unknown>/70%` in the HPA | `metrics-server` is still starting (`make` does not wait for it) | Normal: the HPA keeps 1 replica and starts measuring when `metrics-server` is ready |
+| `plugin type="calico" failed (add): ... connection is unauthorized: Unauthorized` and pods stuck in `ContainerCreating` | The token used by the cluster network (Calico) has expired: MicroK8s installed long ago, VM restored from a snapshot or wrong clock | Solved automatically: `make run-stg` detects the error, restarts `calico-node` (which generates a new token) and continues. `make run-prd` does the same |
+| `... not ready after 600 s` while preparing the cluster | The network, DNS or storage does not start (not enough resources, or no Internet access to download the images) | The command shows the node state, the pods and the `kube-system` events. Check the machine's time (`timedatectl`); `microk8s inspect` generates the full report |
+| `is not in the microk8s group` | The user is not in the `microk8s` group | `sudo usermod -aG microk8s $USER` and start a new session (section 3.3) |
 
-Cada serviço dispõe de `requirements-prd.txt` e `requirements-tracing.txt` (instalados pelo respetivo `Dockerfile`) e de `requirements-dev.txt`. As imagens usam como base o Alpine (`python:3.12-alpine3.24`), sem vulnerabilidades conhecidas, e o `pip` é removido depois de instalar as dependências. O ambiente virtual é criado com `python -m venv .venv` pelos comandos `build-dev` e `build-stg`.
+---
 
-As imagens são construídas com as dependências de produção, em `build-stg` ou `build-prd`, só com o Docker. Os módulos de teste permanecem no `.venv`, fora da imagem. `test-stg`, se os testes forem aprovados, promove a mesma imagem (`stg` → `main`) para PRD; `run-prd` carrega-a no cluster e inicia-a.
+## 10. Technical reference
 
-### 10.2 Testes
+### 10.1 Python dependencies per environment
 
-| Tipo | Ambiente | Localização | N.º |
+| File | Environment | Contents |
+|---|---|---|
+| `requirements-prd.txt` | STG and PRD | Runtime dependencies only. This is what is installed in the STG and PRD Docker images, without OpenTelemetry |
+| `service-*/requirements-tracing.txt` | DEV | OpenTelemetry. Installed only in the DEV images (`docker-compose.yml` builds with `INSTALL_TRACING=true`) |
+| `requirements-stg.txt` | STG | Test and analysis modules (`pytest`, `httpx`, `pysonar`, `pip-audit`) for the integration, smoke and vulnerability tests |
+| `requirements-dev.txt` | DEV | Combines the ones above |
+
+Each service has its own `requirements-prd.txt` and `requirements-tracing.txt` (installed by its `Dockerfile`) and `requirements-dev.txt`. The images are based on Alpine (`python:3.12-alpine3.24`), with no known vulnerabilities, and `pip` is removed after the dependencies are installed. The virtual environment is created with `python -m venv .venv` by `build-dev` and `build-stg`.
+
+The images are built with the production dependencies, in `build-stg` or `build-prd`, with Docker only. The test modules stay in `.venv`, outside the image. If the tests pass, `test-stg` promotes the same image (`stg` → `main`) to PRD; `run-prd` loads it into the cluster and starts it.
+
+### 10.2 Tests
+
+| Type | Environment | Location | No. |
 |---|---|---|---|
-| Unitários | DEV | `service-users/tests` | 27 |
-| Unitários | DEV | `service-orders/tests` | 19 |
-| Integração | STG | `tests/integration` | 12 |
-| *Smoke* | STG | `tests/smoke` | 3 |
-| Vulnerabilidades (pip-audit e Trivy) | `make security` (só Docker) e pipeline | `tests/security` | 8 |
-| **Total** | | | **65** |
+| Unit | DEV | `service-users/tests` | 27 |
+| Unit | DEV | `service-orders/tests` | 19 |
+| Integration | STG | `tests/integration` | 12 |
+| Smoke | STG | `tests/smoke` | 3 |
+| Vulnerabilities (pip-audit and Trivy) | `make security` (Docker only) and pipeline | `tests/security` | 8 |
+| **Total** | | | **69** |
 
-Os testes de vulnerabilidades não precisam do ambiente a correr: analisam o código, as dependências e as imagens. Nenhuma vulnerabilidade é ignorada (o projeto não tem `.trivyignore`), e qualquer vulnerabilidade HIGH ou CRITICAL faz falhar o comando.
+The vulnerability tests do not need the environment to be running: they analyse the code, the dependencies and the images. No vulnerability is ignored (the project has no `.trivyignore`), and any HIGH or CRITICAL vulnerability makes the command fail.
 
-| Comando | Ferramentas | Incluído em |
+| Command | Tools | Included in |
 |---|---|---|
-| `make security-pip-audit` | pip-audit às dependências Python de cada serviço | `make security` |
-| `make security-trivy` | Trivy às mesmas dependências, com a base de dados do Trivy | `make security` |
-| `make sonar` | SonarQube ao código Python | `make security` |
-| `make security-images` | Trivy às imagens construídas (`stg` e `main`); salta se ainda não houver imagens | `make security` |
-| `make security` | Todos os anteriores. Só precisa do Docker: não é preciso nenhum ambiente nem o cluster em cima. Está separado dos testes unitários (`make test-dev`) e de integração (`make test-stg`) | Pipeline |
+| `make security-pip-audit` | pip-audit on each service's Python dependencies | `make security` |
+| `make security-trivy` | Trivy on the same dependencies, with the Trivy database | `make security` |
+| `make sonar` | SonarQube on the Python code | `make security` |
+| `make security-images` | Trivy on the built images (`stg` and `main`); skipped if there are no images yet | `make security` |
+| `make security` | All of the above. It only needs Docker: neither an environment nor the cluster has to be running. It is separate from the unit tests (`make test-dev`) and the integration tests (`make test-stg`) | Pipeline |
 
-`make security` apaga os relatórios anteriores, corre todas as ferramentas, mesmo que uma falhe, e termina com um resumo (`✓`/`✗` por ferramenta) e a lista dos relatórios. Cada ferramenta grava o seu ficheiro em `tests/security/reports/`:
+`make security` deletes the previous reports, runs all the tools even if one fails, and ends with a summary (`✓`/`✗` per tool) and the list of reports. Each tool writes its own file in `tests/security/reports/`:
 
-| Ferramenta | Relatório |
+| Tool | Report |
 |---|---|
-| pip-audit | `pip-audit_<serviço>_<ficheiro de dependências>.txt` |
-| Trivy (dependências) | `trivy_dependencies.txt` |
-| Trivy (imagens) | `trivy_image_<imagem>.txt` |
+| pip-audit | `pip-audit_<service>_<dependency file>.txt` |
+| Trivy (dependencies) | `trivy_dependencies.txt` |
+| Trivy (images) | `trivy_image_<image>.txt` |
 | SonarQube | `sonarqube.txt` |
 
-Os resultados atuais e as vulnerabilidades corrigidas estão documentados em [`tests/security/RESULTADOS.md`](tests/security/RESULTADOS.md): 0 vulnerabilidades nas dependências e nas imagens, e 0 *issues* no SonarQube.
+The current results and the vulnerabilities that were fixed are documented in [`tests/security/RESULTADOS.md`](tests/security/RESULTADOS.md) (in Portuguese): 0 vulnerabilities in the dependencies and images, and 0 SonarQube issues.
 
-O SonarQube corre em Docker (serviço `sonarqube` do `docker-compose.yml`, no *profile* `sonar`, que o `make run-dev` não arranca), com a memória limitada a cerca de 1,5 GB. Aplica o *quality gate* **Security**, que falha com qualquer problema de segurança no código, e é parado no fim da análise. Em STG não corre, porque o código é o mesmo que já foi analisado em DEV e o servidor não cabe em memória ao lado do cluster. Uma linha assinalada com `# NOSONAR` é excluída da análise, o que se aplica apenas à opção `--insecure` de `scripts/demo.py` (certificado autoassinado de PRD). `make sonar-up` abre o painel e `make clean-sonar` remove o servidor.
+SonarQube runs in Docker (the `sonarqube` service of `docker-compose.yml`, in the `sonar` profile, which `make run-dev` does not start), with its memory limited to about 1.5 GB. It applies the **Security** quality gate, which fails on any security problem in the code, and is stopped at the end of the analysis. It does not run in STG, because the code is the same one already analysed in DEV and the server does not fit in memory next to the cluster. A line marked with `# NOSONAR` is excluded from the analysis, which applies only to the `--insecure` option of `scripts/demo.py` (the PRD self-signed certificate). `make sonar-up` opens the dashboard and `make clean-sonar` removes the server.
 
-### 10.3 Pipeline de entrega contínua
+### 10.3 Continuous delivery pipeline
 
-O pipeline (`.github/workflows/pipeline.yml`, GitHub Actions) promove o código entre os ramos `dev`, `stg` e `main`. Basta fazer *push* para `dev`: se tudo passar, o resto é automático até à aprovação de PRD.
+The pipeline (`.github/workflows/pipeline.yml`, GitHub Actions) promotes the code through the `dev`, `stg` and `main` branches. A push to `dev` is all it takes: if everything passes, the rest is automatic up to the PRD approval.
 
-| Ramo | Etapas |
+| Branch | Stages |
 |---|---|
-| `dev` | Testes de vulnerabilidades (pip-audit, Trivy e SonarQube; relatórios guardados como artefacto) → construção e publicação das imagens → testes unitários → *deploy* em DEV → **promoção automática para `stg`** |
-| `stg` | Testes de vulnerabilidades → construção e publicação → testes de integração → *deploy* em STG → testes de integração e *smoke* contra o cluster → preparação de PRD (Ingress controller e certificado TLS) → **promoção automática para `main`** |
-| `main` | Testes de vulnerabilidades → promoção da imagem de STG (a do mesmo *commit*), sem nova construção → **aprovação manual** → verificação dos pré-requisitos preparados em STG → *deploy* em PRD com HTTPS → verificação dos *health-checks* |
+| `dev` | Vulnerability tests (pip-audit, Trivy and SonarQube; reports kept as an artifact) → image build and publishing → unit tests → deploy to DEV → **automatic promotion to `stg`** |
+| `stg` | Vulnerability tests → build and publishing → integration tests → deploy to STG → integration and smoke tests against the cluster → PRD preparation (Ingress controller and TLS certificate) → **automatic promotion to `main`** |
+| `main` | Vulnerability tests → promotion of the STG image (the one from the same commit), without a new build → **manual approval** → check of the prerequisites prepared in STG → deploy to PRD over HTTPS → health check → **automatic cleanup of all environments** |
 
-A análise, a construção e os testes decorrem na infraestrutura do GitHub. Os *deploys* são executados por um *runner self-hosted*, instalado na máquina que aloja o Docker e o MicroK8s. As imagens são publicadas no GitHub Container Registry. A limpeza dos ambientes é desencadeada manualmente (`.github/workflows/cleanup.yml`).
+The scans, the builds and the tests before each deploy run on GitHub's infrastructure. The deploys, the STG validation against the cluster and the cleanup run on a self-hosted runner, installed on the machine that hosts Docker and MicroK8s. The images are published to the GitHub Container Registry.
 
-**Promoção automática.** No fim de `dev` e de `stg`, `scripts/promote-branch.sh` leva o *commit* validado para o ramo seguinte e arranca o respetivo pipeline. Usa apenas o `GITHUB_TOKEN` do próprio pipeline, sem *tokens* adicionais.
+**Automatic promotion.** At the end of `dev` and `stg`, `scripts/promote-branch.sh` takes the validated commit to the next branch and starts its pipeline. It only uses the pipeline's own `GITHUB_TOKEN`, with no extra tokens.
 
-- Se uma etapa falhar, a promoção não corre e os ramos seguintes não mudam.
-- `main` só avança para o *commit* exato que passou em STG. Se tiver *commits* que não estão em `stg`, ou se houver conflito entre `dev` e `stg`, o pipeline para e indica o que fazer.
-- Não é preciso fazer *push* para `stg` nem para `main`. Se for feito ao mesmo tempo que para `dev`, `main` pode correr antes de STG terminar: nesse caso, falha por não encontrar a imagem e deve ser repetido no fim.
-- O *runner self-hosted* tem de estar ligado: sem ele, os *deploys* (e a promoção) ficam em espera.
+- If a stage fails, the promotion does not run and the following branches do not change.
+- `main` only moves forward to the exact commit that passed in STG. If it has commits that are not in `stg`, or if `dev` and `stg` conflict, the pipeline stops and says what to do.
+- There is no need to push to `stg` or `main`. If that is done at the same time as the push to `dev`, `main` may run before STG finishes: in that case it fails because it cannot find the image, and must be re-run at the end.
+- The self-hosted runner must be online: without it, the deploys (and the promotion) stay queued.
 
-#### Configuração do *runner self-hosted* (uma única vez, por máquina)
+**Automatic cleanup.** Once PRD is deployed and its health checks pass, the pipeline runs `make clean` on the runner (`.github/workflows/cleanup.yml`). It removes DEV, STG and PRD, **including the PRD data**, so the machine is empty after each full delivery.
 
-O *runner* só precisa dos grupos `docker` e `microk8s`: nenhum passo do pipeline usa `sudo`, desde que o MicroK8s esteja ligado.
+- If the PRD deploy or its health checks fail, the cleanup does not run, and PRD stays as it is for diagnosis.
+- Nothing is cleaned before the PRD approval: a PRD that is already running stays up until a new one is approved.
+- To keep PRD up and choose when to clean, add *Required reviewers* to the `production-postdeploy` environment (*Settings → Environments*): the cleanup then waits for approval.
+- Do not approve PRD while a newer commit is still going through `dev` or `stg`: the cleanup would also remove what STG has prepared for it.
+- It can also be started by hand, in *Actions → Limpeza dos ambientes → Run workflow*, by typing `limpar`.
+- To bring PRD back after a cleanup: `make build-prd` (or `make pull-prd`, after `docker login ghcr.io`), then `make run-prd`.
 
-1. Instalar o *runner* ([instruções do GitHub](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/adding-self-hosted-runners)) com o mesmo utilizador que pertence aos grupos `docker` e `microk8s` (secção 3.3).
-2. Manter o MicroK8s ligado (arranca com a máquina). O pipeline não tem terminal para pedir a palavra-passe: se o encontrar parado, falha e indica `sudo microk8s start`.
-3. Criar no repositório (*Settings → Environments*) os *environments* `dev`, `staging`, `production` (com aprovação manual) e `production-postdeploy`, com estes *secrets*:
+#### Setting up the self-hosted runner (once per machine)
 
-   | *Environment* | *Secrets* | Para quê |
+The runner only needs the `docker` and `microk8s` groups: no pipeline step uses `sudo`, as long as MicroK8s is running.
+
+1. Install the runner ([GitHub instructions](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/adding-self-hosted-runners)) with the same user that belongs to the `docker` and `microk8s` groups (section 3.3).
+2. Keep MicroK8s running (it starts with the machine). The pipeline has no terminal to ask for the password: if it finds MicroK8s stopped, it fails and shows `sudo microk8s start`.
+3. In the repository (*Settings → Environments*), create the `dev`, `staging`, `production` (with manual approval) and `production-postdeploy` (cleanup) environments, with these secrets:
+
+   | Environment | Secrets | What for |
    |---|---|---|
-   | `staging` | `GHCR_PULL_TOKEN_STG`, `AUTH_JWT_SECRET_STG`, `AUTH_ADMIN_PASSWORD_STG`, `GRAFANA_ADMIN_PASSWORD_STG` | Descarregar as imagens do GHCR (*token* com `read:packages`), autenticação da aplicação e palavra-passe do Grafana |
-   | `production` | `GHCR_PULL_TOKEN_PRD`, `AUTH_JWT_SECRET_PRD`, `AUTH_ADMIN_PASSWORD_PRD`, `POSTGRES_PASSWORD_PRD` | Os três primeiros, iguais aos de STG, para PRD; o último é a palavra-passe da base de dados |
+   | `staging` | `GHCR_PULL_TOKEN_STG`, `AUTH_JWT_SECRET_STG`, `AUTH_ADMIN_PASSWORD_STG`, `GRAFANA_ADMIN_PASSWORD_STG` | Downloading the images from GHCR (token with `read:packages`), application authentication and the Grafana password |
+   | `production` | `GHCR_PULL_TOKEN_PRD`, `AUTH_JWT_SECRET_PRD`, `AUTH_ADMIN_PASSWORD_PRD`, `POSTGRES_PASSWORD_PRD` | The first three are the same as in STG, for PRD; the last one is the database password |
 
-   `POSTGRES_PASSWORD_PRD` só pode ter letras, algarismos e `. _ ~ -` (por exemplo, o resultado de `openssl rand -hex 24`). Pode ser criado ou alterado com dados já existentes: no *deploy* seguinte, o PostgreSQL reinicia e passa a usar a nova palavra-passe, sem perda de dados. Sem este *secret*, PRD usa a palavra-passe de exemplo de `helm/values-production.yaml` e o pipeline mostra um aviso.
+   `POSTGRES_PASSWORD_PRD` may only contain letters, digits and `. _ ~ -` (for example, the output of `openssl rand -hex 24`). It can be created or changed when data already exists: on the next deploy, PostgreSQL restarts and uses the new password, with no data loss. Without this secret, PRD uses the example password from `helm/values-production.yaml` and the pipeline shows a warning.
 
-   A variável `PRD_HOST` é opcional (por omissão `projeto-final.localhost`); qualquer outro nome tem de ser resolvido pelo DNS da rede. As imagens são publicadas em `ghcr.io/kunami264/projeto-final-devops`. Num *fork*, o dono `kunami264` tem de ser substituído em `helm/values.yaml`, `helm/values-production.yaml`, no `--docker-username` do `pipeline.yml` e, para os comandos `make`, em `IMAGE_REPO` (`make run-prd IMAGE_REPO=ghcr.io/<dono>/projeto-final-devops`).
+   The `PRD_HOST` variable is optional (default `projeto-final.localhost`); any other name must be resolved by the network's DNS. The images are published to `ghcr.io/kunami264/projeto-final-devops`. In a fork, the owner `kunami264` must be replaced in `helm/values.yaml`, `helm/values-production.yaml`, the `--docker-username` in `pipeline.yml` and, for the `make` commands, in `IMAGE_REPO` (`make run-prd IMAGE_REPO=ghcr.io/<owner>/projeto-final-devops`).
 
 ### 10.4 API
 
-Todos os pedidos incluem um *token* no cabeçalho `Authorization: Bearer <token>`. Em DEV e STG, cada serviço disponibiliza documentação interativa em `/docs` (por exemplo, <http://localhost:8002/docs>); o comando `make token-dev` devolve um *token* para utilização nessa página.
+Every request carries a token in the `Authorization: Bearer <token>` header. In DEV and STG, each service provides interactive documentation at `/docs` (for example, <http://localhost:8002/docs>); `make token-dev` returns a token to use on that page.
 
-| Operação | Pedido | Permissão | Resposta |
+| Operation | Request | Permission | Response |
 |---|---|---|---|
 | Login | `POST /auth/token` `{username, password}` | — | 200 (`access_token`) / 401 |
-| Listar clientes | `GET /users` | `users:read` | 200 |
-| Consultar cliente | `GET /users/{id}` | `users:read` | 200 / 404 |
-| Criar cliente | `POST /users` `{name, email}` | `users:write` | 201 / 409 / 422 |
-| Editar cliente | `PUT /users/{id}` `{name, email}` | `users:write` | 200 / 404 / 409 / 422 |
-| Apagar cliente | `DELETE /users/{id}` | `users:write` | 204 / 404 |
-| Listar encomendas | `GET /orders` | `orders:read` | 200 |
-| Consultar encomenda | `GET /orders/{id}` | `orders:read` | 200 / 404 |
-| Criar encomenda | `POST /orders` `{user_id, item, quantity}` | `orders:write` | 200 / 404 / 422 |
-| Editar encomenda | `PUT /orders/{id}` `{item, quantity}` | `orders:write` | 200 / 404 / 422 |
-| Apagar encomenda | `DELETE /orders/{id}` | `orders:write` | 204 / 404 |
+| List customers | `GET /users` | `users:read` | 200 |
+| Get customer | `GET /users/{id}` | `users:read` | 200 / 404 |
+| Create customer | `POST /users` `{name, email}` | `users:write` | 201 / 409 / 422 |
+| Edit customer | `PUT /users/{id}` `{name, email}` | `users:write` | 200 / 404 / 409 / 422 |
+| Delete customer | `DELETE /users/{id}` | `users:write` | 204 / 404 |
+| List orders | `GET /orders` | `orders:read` | 200 |
+| Get order | `GET /orders/{id}` | `orders:read` | 200 / 404 |
+| Create order | `POST /orders` `{user_id, item, quantity}` | `orders:write` | 200 / 404 / 422 |
+| Edit order | `PUT /orders/{id}` `{item, quantity}` | `orders:write` | 200 / 404 / 422 |
+| Delete order | `DELETE /orders/{id}` | `orders:write` | 204 / 404 |
 
-Exemplo em DEV (em PRD, os três endereços são substituídos por `https://projeto-final.localhost`):
+Example in DEV (in PRD, the three addresses are replaced by `https://projeto-final.localhost`):
 
 ```bash
 TOKEN=$(curl -sk -X POST http://localhost:8002/auth/token \
@@ -526,53 +535,54 @@ curl -sk -X POST http://localhost:8002/users -H "Authorization: Bearer $TOKEN" \
 
 ```bash
 curl -sk -X POST http://localhost:8001/orders -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" -d '{"user_id": 1, "item": "Teclado", "quantity": 2}'
+  -H "Content-Type: application/json" -d '{"user_id": 1, "item": "Keyboard", "quantity": 2}'
 ```
 
-### 10.5 Parametrização
+### 10.5 Configuration
 
-As variáveis do `Makefile` podem ser definidas na linha de comandos, sem alterar o ficheiro:
+The `Makefile` variables can be set on the command line, without changing the file:
 
-| Variável | Valor por omissão | Exemplo |
+| Variable | Default | Example |
 |---|---|---|
-| `PYTHON` | `python3.12`, se existir; caso contrário `python3` | `make build-dev PYTHON=python3.13` |
-| `PRD_HOST` | `projeto-final.localhost` | `make run-prd PRD_HOST=encomendas.empresa.pt` (o nome tem de existir no DNS da rede) |
-| `INGRESS_CLASS`, `INGRESS_NS` | `projeto-final`, `ingress` (MicroK8s) | Para outro *Ingress controller* |
+| `PYTHON` | `python3.12`, if present; otherwise `python3` | `make build-dev PYTHON=python3.13` |
+| `PRD_HOST` | `projeto-final.localhost` | `make run-prd PRD_HOST=orders.company.com` (the name must exist in the network's DNS) |
+| `INGRESS_CLASS`, `INGRESS_NS` | `projeto-final`, `ingress` (MicroK8s) | For another Ingress controller |
 
-### 10.6 Estrutura do repositório
+### 10.6 Repository structure
 
 ```text
-├── .github/workflows/      pipeline.yml (CI/CD) · e2e-x86.yml (teste em x86_64) · cleanup.yml (limpeza manual)
-├── web/                    site de gestão: static/ · nginx.conf.template · Dockerfile
+├── .github/workflows/      pipeline.yml (CI/CD) · e2e-x86.yml (x86_64 test) · cleanup.yml (automatic cleanup after PRD, or manual)
+├── web/                    management site: static/ · nginx.conf.template · Dockerfile
 ├── service-users/          app/ · tests/ · Dockerfile · requirements-prd.txt · requirements-tracing.txt · requirements-dev.txt
 ├── service-orders/         app/ · tests/ · Dockerfile · requirements-prd.txt · requirements-tracing.txt · requirements-dev.txt
-├── tests/                  integration/ · smoke/ · security/ (vulnerabilidades e RESULTADOS.md)
-├── helm/                   chart único · values-staging.yaml · values-production.yaml
-├── k8s/                    observability/ (Prometheus e Grafana de STG) · ingress/ (Ingress NGINX de PRD, versão fixa)
-├── scripts/                microk8s.sh (prepara e limpa o cluster; só ligar e parar usam sudo) · progress.sh (progresso das esperas) · promote-branch.sh (promoção automática entre ramos, no pipeline)
-│                           build-images.sh (build em paralelo) · trivy-db.sh (base de dados do Trivy, no pipeline)
+├── tests/                  integration/ · smoke/ · security/ (vulnerabilities and RESULTADOS.md)
+├── helm/                   single chart · values-staging.yaml · values-production.yaml
+├── k8s/                    observability/ (STG Prometheus and Grafana) · ingress/ (PRD NGINX Ingress, pinned version)
+├── scripts/                microk8s.sh (prepares and cleans the cluster; only start and stop use sudo) · progress.sh (progress while waiting) · promote-branch.sh (automatic promotion between branches, in the pipeline)
+│                           build-images.sh (parallel build) · trivy-db.sh (Trivy database, in the pipeline)
 │                           demo.py · get_token.py
-├── docs/                   passo-8.md · HLD de PRD (20261110-HLDProjetoFinal-DevOps.drawio.png), de DEV e de STG
-│   ├── Fotos/              capturas de ecrã de cada passo da execução
-│   └── shell_ouput/        registos dos comandos em DEV, STG, PRD e limpeza (de uma versão anterior, que ainda usava sudo)
-├── docker-compose.yml      ambiente DEV · SonarQube (profile sonar)
-├── sonar-project.properties  configuração da análise SonarQube
-├── requirements-prd.txt    dependências de execução
-├── requirements-stg.txt    módulos de teste e de análise
-├── requirements-dev.txt    conjunto dos anteriores
-├── Makefile                ponto de entrada
-└── README.md               instalação, utilização e manutenção
+├── docs/                   passo-8.md · HLDs of PRD (20261110-HLDProjetoFinal-DevOps.drawio.png), DEV and STG
+│   ├── Fotos/              screenshots of each step of the execution
+│   └── shell_ouput/        command logs for DEV, STG, PRD and cleanup (from an earlier version, which still used sudo)
+├── docker-compose.yml      DEV environment · SonarQube (sonar profile)
+├── sonar-project.properties  SonarQube analysis configuration
+├── requirements-prd.txt    runtime dependencies
+├── requirements-stg.txt    test and analysis modules
+├── requirements-dev.txt    all of the above
+├── Makefile                entry point
+└── README.md               installation, use and maintenance
 ```
 
 ---
 
-## 11. Considerações para utilização em produção real
+## 11. Considerations for real production use
 
-A configuração entregue destina-se a demonstração e avaliação. Antes de uma utilização com dados reais, recomenda-se:
+The configuration as delivered is meant for demonstration and assessment. Before using it with real data, it is recommended to address:
 
-- **Credenciais** — substituir as credenciais de demonstração (`admin` / `admin`) do site e do Grafana, bem como os segredos de exemplo em `helm/values-*.yaml` (`auth.jwtSecret`, `auth.adminPassword`, `postgres.credentials.password`). No pipeline, estes valores vêm dos *Secrets* `AUTH_JWT_SECRET_STG/PRD`, `AUTH_ADMIN_PASSWORD_STG/PRD` e `POSTGRES_PASSWORD_PRD` dos *Environments* do GitHub.
-- **Certificado** — substituir o certificado autoassinado por um emitido por uma autoridade de certificação; o *chart* suporta cert-manager (`ingress.tls.certManager` em `helm/values-production.yaml`).
-- **Contas e perfis** — a plataforma tem uma única conta (definida por configuração), com permissão de leitura e escrita. Para várias pessoas com perfis diferentes, as contas passariam para a base de dados (com a password guardada em *hash*) ou para um servidor de identidade dedicado (por exemplo o Keycloak), à custa de mais recursos.
-- **Ingress** — a versão do Ingress NGINX está fixa em `k8s/ingress/ingress-nginx.yaml` e não se atualiza sozinha. O projeto *ingress-nginx* deixou de ser mantido em março de 2026: em produção real, migrar para um controlador com suporte.
-- **Login** — acrescentar limitação de tentativas no `/auth/token` (por exemplo no Ingress) contra ataques de força bruta.
-- **Infraestrutura** — o cluster utilizado tem um único nó; a alta disponibilidade efetiva exige vários nós e cópias de segurança da base de dados.
+- **Credentials** — replace the demonstration credentials (`admin` / `admin`) of the site and Grafana, and the example secrets in `helm/values-*.yaml` (`auth.jwtSecret`, `auth.adminPassword`, `postgres.credentials.password`). In the pipeline, these values come from the `AUTH_JWT_SECRET_STG/PRD`, `AUTH_ADMIN_PASSWORD_STG/PRD` and `POSTGRES_PASSWORD_PRD` secrets of the GitHub environments.
+- **Automatic cleanup** — remove the `cleanup` job from `pipeline.yml`: it deletes PRD and its data after each delivery, which only makes sense in a demonstration.
+- **Certificate** — replace the self-signed certificate with one issued by a certificate authority; the chart supports cert-manager (`ingress.tls.certManager` in `helm/values-production.yaml`).
+- **Accounts and roles** — the platform has a single account (set by configuration), with read and write permission. For several people with different roles, the accounts would move to the database (with hashed passwords) or to a dedicated identity server (for example Keycloak), at the cost of more resources.
+- **Ingress** — the NGINX Ingress version is pinned in `k8s/ingress/ingress-nginx.yaml` and does not update itself. The *ingress-nginx* project stopped being maintained in March 2026: in real production, migrate to a supported controller.
+- **Login** — add rate limiting to `/auth/token` (for example in the Ingress) against brute-force attacks.
+- **Infrastructure** — the cluster has a single node; real high availability requires several nodes and database backups.
