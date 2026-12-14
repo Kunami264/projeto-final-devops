@@ -17,6 +17,8 @@ spec:
     metadata:
       labels:
         app: postgres-orders
+      annotations:
+        checksum/postgres-credentials: {{ .Values.postgres.credentials | toJson | sha256sum }}
     spec:
       containers:
         - name: postgres
@@ -26,6 +28,24 @@ spec:
           envFrom:
             - secretRef:
                 name: postgres-orders-credentials
+          # O Postgres só lê POSTGRES_PASSWORD ao criar a base de dados, e o volume sobrevive ao
+          # helm uninstall: em cada arranque, a password guardada é alinhada com a do Secret.
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - sh
+                  - -c
+                  - |
+                    i=0
+                    until psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" <<'SQL'
+                    \getenv user POSTGRES_USER
+                    \getenv password POSTGRES_PASSWORD
+                    ALTER USER :"user" PASSWORD :'password';
+                    SQL
+                    do
+                      i=$((i + 1)); [ "$i" -lt 150 ] || exit 1; sleep 2
+                    done
           volumeMounts:
             - name: postgres-storage
               mountPath: /var/lib/postgresql/data

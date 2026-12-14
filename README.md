@@ -30,7 +30,7 @@ A plataforma destina-se a organizações que necessitam de registar os seus clie
 | Benefício | Como é assegurado |
 |---|---|
 | Entregas rápidas e controladas | Cada alteração é analisada, testada e publicada automaticamente pela ordem DEV → STG → PRD. Pelo pipeline, a versão que chega a produção é exatamente a que foi validada em STG |
-| Disponibilidade e escalabilidade | Em produção, cada serviço arranca com uma réplica (cabe numa VM pequena) e as duas API escalam automaticamente em função da carga, até 3 réplicas |
+| Disponibilidade e escalabilidade | Em produção, cada serviço arranca com uma réplica (cabe numa VM pequena) e as duas API escalam automaticamente em função da carga, até 6 réplicas |
 | Proteção dos dados | Em produção existe um único ponto de entrada, em HTTPS, e todas as operações exigem autenticação e a permissão adequada |
 | Deteção precoce de problemas | Análise de vulnerabilidades do código, das dependências e das imagens antes de cada entrega; métricas e alertas em tempo real em DEV e STG; rastreio de pedidos entre serviços em DEV |
 | Reprodutibilidade | Cada ambiente é criado com dois comandos e totalmente removido com um |
@@ -254,7 +254,7 @@ A disponibilidade em produção é assegurada pelos *health-checks* do Kubernete
 - as imagens promovidas de STG para PRD são as mesmas: recebem só a etiqueta `main` no cluster, sem cópia (`same image as …: tagged in the cluster, no copy`);
 - o `metrics-server`, que só serve o HPA, arranca em segundo plano: o `make` não espera por ele. Até estar pronto, `make status-prd` mostra o HPA com `cpu: <unknown>` e 1 réplica, o que é normal.
 
-**Réplicas em PRD.** Sem carga, corre **1 pod de cada**: `web`, `service-users`, `service-orders` e `postgres-orders`, como no HLD (`×1`). As duas APIs têm escalonamento automático (HPA) até 3 réplicas (`×1–3` no HLD): só sobem quando o CPU médio passa 70 % do pedido durante 2 minutos, e voltam a 1 cinco minutos depois de a carga acabar. O site e a base de dados têm sempre 1 réplica.
+**Réplicas em PRD.** Sem carga, corre **1 pod de cada**: `web`, `service-users`, `service-orders` e `postgres-orders`, como no HLD (`×1`). As duas APIs têm escalonamento automático (HPA) até 6 réplicas (`×1–6` no HLD; o limite inicial era 3, mas nos testes de carga não chegava): só sobem quando o CPU médio passa 70 % do pedido durante 2 minutos, e começam a reduzir cinco minutos depois de a carga acabar, até voltarem a 1. O site e a base de dados têm sempre 1 réplica.
 
 ```text
 production   postgres-orders-…   1/1   Running
@@ -480,7 +480,9 @@ O *runner* só precisa dos grupos `docker` e `microk8s`: nenhum passo do pipelin
    | *Environment* | *Secrets* | Para quê |
    |---|---|---|
    | `staging` | `GHCR_PULL_TOKEN_STG`, `AUTH_JWT_SECRET_STG`, `AUTH_ADMIN_PASSWORD_STG`, `GRAFANA_ADMIN_PASSWORD_STG` | Descarregar as imagens do GHCR (*token* com `read:packages`), autenticação da aplicação e palavra-passe do Grafana |
-   | `production` | `GHCR_PULL_TOKEN_PRD`, `AUTH_JWT_SECRET_PRD`, `AUTH_ADMIN_PASSWORD_PRD` | Iguais aos de STG, para PRD |
+   | `production` | `GHCR_PULL_TOKEN_PRD`, `AUTH_JWT_SECRET_PRD`, `AUTH_ADMIN_PASSWORD_PRD`, `POSTGRES_PASSWORD_PRD` | Os três primeiros, iguais aos de STG, para PRD; o último é a palavra-passe da base de dados |
+
+   `POSTGRES_PASSWORD_PRD` só pode ter letras, algarismos e `. _ ~ -` (por exemplo, o resultado de `openssl rand -hex 24`). Pode ser criado ou alterado com dados já existentes: no *deploy* seguinte, o PostgreSQL reinicia e passa a usar a nova palavra-passe, sem perda de dados. Sem este *secret*, PRD usa a palavra-passe de exemplo de `helm/values-production.yaml` e o pipeline mostra um aviso.
 
    A variável `PRD_HOST` é opcional (por omissão `projeto-final.localhost`); qualquer outro nome tem de ser resolvido pelo DNS da rede. As imagens são publicadas em `ghcr.io/kunami264/projeto-final-devops`. Num *fork*, o dono `kunami264` tem de ser substituído em `helm/values.yaml`, `helm/values-production.yaml`, no `--docker-username` do `pipeline.yml` e, para os comandos `make`, em `IMAGE_REPO` (`make run-prd IMAGE_REPO=ghcr.io/<dono>/projeto-final-devops`).
 
@@ -561,7 +563,7 @@ As variáveis do `Makefile` podem ser definidas na linha de comandos, sem altera
 
 A configuração entregue destina-se a demonstração e avaliação. Antes de uma utilização com dados reais, recomenda-se:
 
-- **Credenciais** — substituir as credenciais de demonstração (`admin` / `admin`) do site e do Grafana, bem como os segredos de exemplo em `helm/values-*.yaml` (`auth.jwtSecret`, `auth.adminPassword`). No pipeline, estes valores vêm dos *Secrets* `AUTH_JWT_SECRET_STG/PRD` e `AUTH_ADMIN_PASSWORD_STG/PRD` dos *Environments* do GitHub.
+- **Credenciais** — substituir as credenciais de demonstração (`admin` / `admin`) do site e do Grafana, bem como os segredos de exemplo em `helm/values-*.yaml` (`auth.jwtSecret`, `auth.adminPassword`, `postgres.credentials.password`). No pipeline, estes valores vêm dos *Secrets* `AUTH_JWT_SECRET_STG/PRD`, `AUTH_ADMIN_PASSWORD_STG/PRD` e `POSTGRES_PASSWORD_PRD` dos *Environments* do GitHub.
 - **Certificado** — substituir o certificado autoassinado por um emitido por uma autoridade de certificação; o *chart* suporta cert-manager (`ingress.tls.certManager` em `helm/values-production.yaml`).
 - **Contas e perfis** — a plataforma tem uma única conta (definida por configuração), com permissão de leitura e escrita. Para várias pessoas com perfis diferentes, as contas passariam para a base de dados (com a password guardada em *hash*) ou para um servidor de identidade dedicado (por exemplo o Keycloak), à custa de mais recursos.
 - **Ingress** — a versão do Ingress NGINX está fixa em `k8s/ingress/ingress-nginx.yaml` e não se atualiza sozinha. O projeto *ingress-nginx* deixou de ser mantido em março de 2026: em produção real, migrar para um controlador com suporte.

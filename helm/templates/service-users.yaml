@@ -17,12 +17,14 @@ spec:
     metadata:
       labels:
         app: service-users
-      {{- if .Values.observability.enableMetrics }}
       annotations:
+        # Reinicia os pods quando a password da base de dados muda
+        checksum/postgres-credentials: {{ .Values.postgres.credentials | toJson | sha256sum }}
+        {{- if .Values.observability.enableMetrics }}
         prometheus.io/scrape: "true"
         prometheus.io/port: "8002"
         prometheus.io/path: "/metrics"
-      {{- end }}
+        {{- end }}
     spec:
       {{- with include "projeto-final.dns" . }}
       {{- . | trim | nindent 6 }}
