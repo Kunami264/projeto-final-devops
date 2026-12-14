@@ -1,6 +1,15 @@
 name: Limpeza dos ambientes
 
+# Apaga TUDO o que o projeto criou na máquina do runner (DEV, STG, PRD e os respetivos dados).
+# Corre de duas formas:
+#   automática  no fim do pipeline de main, depois de PRD ficar instalado e verificado (pipeline.yml)
+#   manual      em Actions › Limpeza dos ambientes › Run workflow, escrevendo "limpar"
 on:
+  workflow_call:
+    inputs:
+      confirmar:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       confirmar:
