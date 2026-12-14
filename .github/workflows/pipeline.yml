@@ -5,6 +5,8 @@ on:
     branches: [dev, stg, main]
   pull_request:
     branches: [dev, stg, main]
+  # Usado pela promoção automática (promote-to-stg e promote-to-main) para arrancar o ramo seguinte
+  workflow_dispatch:
 
 env:
   REGISTRY: ghcr.io
@@ -250,7 +252,7 @@ jobs:
   deploy-dev:
     name: Deploy DEV (Docker Compose)
     needs: test-unit
-    if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
     runs-on: [self-hosted]
     environment: dev
     timeout-minutes: 10
@@ -308,10 +310,34 @@ jobs:
           $COMPOSE logs --tail=30 service-users >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
+  promote-to-stg:
+    name: Promover dev → stg
+    needs: deploy-dev
+    if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Só corre se a segurança, os testes unitários e o deploy em DEV tiverem passado
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout do repositório (histórico completo)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Promover o commit e arrancar o pipeline de stg
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bash scripts/promote-branch.sh dev stg "$GITHUB_SHA" pipeline.yml
+
   deploy-stg:
     name: Deploy STG + testes de validação
     needs: test-integration
-    if: github.ref == 'refs/heads/stg' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/stg' && github.event_name != 'pull_request'
     runs-on: [self-hosted]
     environment: staging
     timeout-minutes: 20
@@ -502,10 +528,35 @@ jobs:
           set -euo pipefail
           shred -u kubeconfig-stg.yaml kubeconfig-make.yaml secret-values.yaml 2>/dev/null || \
             rm -f kubeconfig-stg.yaml kubeconfig-make.yaml secret-values.yaml
+
+  promote-to-main:
+    name: Promover stg → main
+    needs: deploy-stg
+    if: github.ref == 'refs/heads/stg' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Só corre se os testes e o deploy em STG tiverem passado. PRD continua à espera da aprovação manual
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout do repositório (histórico completo)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Promover o commit e arrancar o pipeline de main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bash scripts/promote-branch.sh stg main "$GITHUB_SHA" pipeline.yml e2e-x86.yml
+
   promote:
     name: Promover imagem STG → PRD (${{ matrix.service }})
     needs: [prep, security-source, security-images]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -530,15 +581,17 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${{ needs.prep.outputs.image_owner_repo }}/${{ matrix.service }}"
-          docker buildx imagetools create \
-            --tag "$IMAGE:main" \
-            --tag "$IMAGE:sha-${{ github.sha }}" \
-            "$IMAGE:stg"
+          # A imagem é a deste commit exato, e não a última com a etiqueta stg (que podia ser de outro commit)
+          docker buildx imagetools inspect "$IMAGE:sha-${{ github.sha }}" >/dev/null || {
+            echo "::error::No STG image for this commit: wait for the stg pipeline to finish and re-run this one."
+            exit 1
+          }
+          docker buildx imagetools create --tag "$IMAGE:main" "$IMAGE:sha-${{ github.sha }}"
 
   deploy-prd:
     name: 🔒 Deploy PRD (Helm + Ingress HTTPS, com aprovação manual)
     needs: promote
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: [self-hosted]
     environment: production
     timeout-minutes: 20

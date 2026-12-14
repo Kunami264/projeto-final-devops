@@ -459,15 +459,22 @@ O SonarQube corre em Docker (serviço `sonarqube` do `docker-compose.yml`, no *p
 
 ### 10.3 Pipeline de entrega contínua
 
-O pipeline (`.github/workflows/pipeline.yml`, GitHub Actions) acompanha a promoção entre os ramos `dev`, `stg` e `main`:
+O pipeline (`.github/workflows/pipeline.yml`, GitHub Actions) promove o código entre os ramos `dev`, `stg` e `main`. Basta fazer *push* para `dev`: se tudo passar, o resto é automático até à aprovação de PRD.
 
 | Ramo | Etapas |
 |---|---|
-| `dev` | Testes de vulnerabilidades (pip-audit, Trivy e SonarQube; relatórios guardados como artefacto) → construção e publicação das imagens → testes unitários → *deploy* em DEV |
-| `stg` | Testes de vulnerabilidades → construção e publicação → testes de integração → *deploy* em STG → testes de integração e *smoke* contra o cluster → preparação de PRD (Ingress controller e certificado TLS) |
-| `main` | Testes de vulnerabilidades → promoção da imagem de STG no registo, sem nova construção → aprovação manual → verificação dos pré-requisitos preparados em STG → *deploy* em PRD com HTTPS → verificação dos *health-checks* |
+| `dev` | Testes de vulnerabilidades (pip-audit, Trivy e SonarQube; relatórios guardados como artefacto) → construção e publicação das imagens → testes unitários → *deploy* em DEV → **promoção automática para `stg`** |
+| `stg` | Testes de vulnerabilidades → construção e publicação → testes de integração → *deploy* em STG → testes de integração e *smoke* contra o cluster → preparação de PRD (Ingress controller e certificado TLS) → **promoção automática para `main`** |
+| `main` | Testes de vulnerabilidades → promoção da imagem de STG (a do mesmo *commit*), sem nova construção → **aprovação manual** → verificação dos pré-requisitos preparados em STG → *deploy* em PRD com HTTPS → verificação dos *health-checks* |
 
 A análise, a construção e os testes decorrem na infraestrutura do GitHub. Os *deploys* são executados por um *runner self-hosted*, instalado na máquina que aloja o Docker e o MicroK8s. As imagens são publicadas no GitHub Container Registry. A limpeza dos ambientes é desencadeada manualmente (`.github/workflows/cleanup.yml`).
+
+**Promoção automática.** No fim de `dev` e de `stg`, `scripts/promote-branch.sh` leva o *commit* validado para o ramo seguinte e arranca o respetivo pipeline. Usa apenas o `GITHUB_TOKEN` do próprio pipeline, sem *tokens* adicionais.
+
+- Se uma etapa falhar, a promoção não corre e os ramos seguintes não mudam.
+- `main` só avança para o *commit* exato que passou em STG. Se tiver *commits* que não estão em `stg`, ou se houver conflito entre `dev` e `stg`, o pipeline para e indica o que fazer.
+- Não é preciso fazer *push* para `stg` nem para `main`. Se for feito ao mesmo tempo que para `dev`, `main` pode correr antes de STG terminar: nesse caso, falha por não encontrar a imagem e deve ser repetido no fim.
+- O *runner self-hosted* tem de estar ligado: sem ele, os *deploys* (e a promoção) ficam em espera.
 
 #### Configuração do *runner self-hosted* (uma única vez, por máquina)
 
@@ -542,7 +549,7 @@ As variáveis do `Makefile` podem ser definidas na linha de comandos, sem altera
 ├── tests/                  integration/ · smoke/ · security/ (vulnerabilidades e RESULTADOS.md)
 ├── helm/                   chart único · values-staging.yaml · values-production.yaml
 ├── k8s/                    observability/ (Prometheus e Grafana de STG) · ingress/ (Ingress NGINX de PRD, versão fixa)
-├── scripts/                microk8s.sh (prepara e limpa o cluster; só ligar e parar usam sudo) · progress.sh (progresso das esperas)
+├── scripts/                microk8s.sh (prepara e limpa o cluster; só ligar e parar usam sudo) · progress.sh (progresso das esperas) · promote-branch.sh (promoção automática entre ramos, no pipeline)
 │                           build-images.sh (build em paralelo) · trivy-db.sh (base de dados do Trivy, no pipeline)
 │                           demo.py · get_token.py
 ├── docs/                   passo-8.md · HLD de PRD (20261110-HLDProjetoFinal-DevOps.drawio.png), de DEV e de STG
