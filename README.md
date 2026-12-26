@@ -20,7 +20,7 @@ This document describes the solution and how to install, use and maintain it in 
 
 ## 1. Solution overview
 
-The platform is intended for organisations that need to keep a record of their customers and orders. It provides:
+The platform is intended for organisations that need to keep a record of their customers and orders. It provides::
 
 - a **management site** (back office), where staff create, view, edit and delete customers and orders;
 - a **REST API**, with JSON responses, for integration with other applications (online shop, mobile app).
