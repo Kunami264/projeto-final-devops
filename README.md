@@ -2,7 +2,7 @@
 
 A customer and order management solution built on microservices, with continuous delivery across three environments (DEV, STG and PRD), centralised authentication and built-in monitoring.
 
-This document describes the solution and how to install, use and maintain it in each environment.
+This document describes the solution and how to install, use and maintain it in each environment..
 
 - [1. Solution overview](#1-solution-overview)
 - [2. Architecture](#2-architecture)
